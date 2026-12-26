@@ -181,9 +181,22 @@ impl HomeHost {
         })
     }
 
-    fn signed_in_keys(path: &Path, known: Option<u64>) -> io::Result<Option<(u64, Vec<String>)>> {
+    fn signed_in_keys(
+        path: &Path,
+        known: Option<u64>,
+        explicit: bool,
+    ) -> io::Result<Option<(u64, Vec<String>)>> {
         let revisioned = Revisioned::new(path);
-        if known == Some(revisioned.current()?) {
+        let current = revisioned.current()?;
+        if explicit
+            && (path.is_symlink()
+                || (current != 0 && path.with_added_extension(current.to_string()).is_symlink()))
+        {
+            return Err(io::Error::other(
+                "use the directory containing the original Claude login files",
+            ));
+        }
+        if known == Some(current) {
             return Ok(None);
         }
         let revision = revisioned.read()?;
@@ -387,7 +400,7 @@ pub(crate) struct HomeFirst {
     home: Option<Arc<HomeHost>>,
     accounts: Atom<HomeAccounts>,
     fallback: Arc<dyn ClaudeAuthProvider>,
-    suggest_login: bool,
+    explicit: bool,
 }
 
 impl HomeFirst {
@@ -399,7 +412,7 @@ impl HomeFirst {
             },
             accounts: Atom::default(),
             fallback,
-            suggest_login: directory.is_none(),
+            explicit: directory.is_some(),
         }
     }
 
@@ -408,17 +421,15 @@ impl HomeFirst {
         let Some(host) = &self.home else {
             return Ok(None);
         };
-        let (path, known) = (host.path.clone(), current.revision);
-        let scanned =
-            nanocode_platform::spawn_blocking(move || HomeHost::signed_in_keys(&path, known))
-                .await
-                .map_err(|error| ClaudeAuthUnavailable::new(error.to_string()))?
-                .map_err(|error| {
-                    ClaudeAuthUnavailable::new(format!(
-                        "{} is unreadable: {error}",
-                        host.path.display()
-                    ))
-                })?;
+        let (path, known, explicit) = (host.path.clone(), current.revision, self.explicit);
+        let scanned = nanocode_platform::spawn_blocking(move || {
+            HomeHost::signed_in_keys(&path, known, explicit)
+        })
+        .await
+        .map_err(|error| ClaudeAuthUnavailable::new(error.to_string()))?
+        .map_err(|error| {
+            ClaudeAuthUnavailable::new(format!("{} is unreadable: {error}", host.path.display()))
+        })?;
         let Some((revision, keys)) = scanned else {
             return Ok(current.members.clone());
         };
@@ -450,7 +461,7 @@ impl ClaudeAuthProvider for HomeFirst {
                 }
             }
             let result = self.fallback.headers().await;
-            if !self.suggest_login {
+            if self.explicit {
                 return result;
             }
             result.map_err(|error| {
