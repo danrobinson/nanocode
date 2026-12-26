@@ -348,7 +348,7 @@ pub fn logout_chatgpt(auth_file: impl AsRef<Path>) -> Result<bool, ChatGptAuthEr
 struct StoredCredentials {
     id_token: String,
     access_token: String,
-    refresh_token: String,
+    refresh_token: Option<String>,
     account_id: String,
     email: Option<String>,
     plan: Option<String>,
@@ -365,7 +365,7 @@ impl StoredCredentials {
         Ok(Self {
             id_token: tokens.id,
             access_token: tokens.access,
-            refresh_token: tokens.refresh,
+            refresh_token: Some(tokens.refresh),
             account_id,
             email: claims
                 .email
@@ -376,16 +376,6 @@ impl StoredCredentials {
     }
 
     fn from_document(document: &CodexAuthDocument, path: &Path) -> Result<Self, ChatGptAuthError> {
-        if document
-            .auth_mode
-            .as_deref()
-            .is_some_and(|mode| mode != "chatgpt")
-        {
-            return Err(ChatGptAuthError::InvalidStore {
-                path: path.to_path_buf(),
-                detail: "Codex is not logged in with ChatGPT".into(),
-            });
-        }
         let tokens = document
             .tokens
             .as_ref()
@@ -393,6 +383,15 @@ impl StoredCredentials {
                 path: path.to_path_buf(),
                 detail: "auth.json has no ChatGPT tokens".into(),
             })?;
+        match (document.auth_mode.as_deref(), &tokens.refresh_token) {
+            (None | Some("chatgpt"), Some(_)) | (Some("chatgptAuthTokens"), None) => {}
+            _ => {
+                return Err(ChatGptAuthError::InvalidStore {
+                    path: path.to_path_buf(),
+                    detail: "ChatGPT login mode and credentials do not match".into(),
+                });
+            }
+        }
         let claims: IdClaims = decode_jwt(&tokens.id_token)?;
         let auth = claims.auth.unwrap_or_default();
         let account_id = tokens
@@ -420,7 +419,10 @@ impl StoredCredentials {
 
     fn validate(&self, path: &Path) -> Result<(), ChatGptAuthError> {
         if self.access_token.trim().is_empty()
-            || self.refresh_token.trim().is_empty()
+            || self
+                .refresh_token
+                .as_deref()
+                .is_some_and(|token| token.trim().is_empty())
             || self.account_id.trim().is_empty()
         {
             return Err(ChatGptAuthError::InvalidStore {
@@ -461,7 +463,8 @@ struct CodexAuthDocument {
 struct CodexTokenData {
     id_token: String,
     access_token: String,
-    refresh_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refresh_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account_id: Option<String>,
     #[serde(flatten)]
@@ -521,13 +524,21 @@ impl ManagedState {
     }
 
     fn needs_refresh(&self) -> bool {
+        let margin = if self.credentials.refresh_token.is_some() {
+            REFRESH_EARLY_SECONDS
+        } else {
+            0
+        };
         self.permanent_failure.is_some()
             || self
                 .expires_at
-                .is_some_and(|expiry| expiry <= unix_now() + REFRESH_EARLY_SECONDS)
+                .is_some_and(|expiry| expiry <= unix_now() + margin)
     }
 
     fn checked_snapshot(&self) -> Result<OpenAiAuthSnapshot, OpenAiAuthError> {
+        if self.credentials.refresh_token.is_none() && self.needs_refresh() {
+            return Err(external_login_required());
+        }
         match &self.permanent_failure {
             Some(detail) => Err(OpenAiAuthError::LoginRequired(Arc::clone(detail))),
             None => Ok(self.snapshot.clone()),
@@ -726,6 +737,13 @@ impl ManagedChatGptAuth {
     }
 }
 
+const EXTERNAL_LOGIN_REQUIRED: &str =
+    "the ChatGPT access token expired or was rejected; update the externally managed login";
+
+fn external_login_required() -> OpenAiAuthError {
+    OpenAiAuthError::LoginRequired(Arc::from(EXTERNAL_LOGIN_REQUIRED))
+}
+
 impl ManagedAuthInner {
     fn state(&self) -> Arc<ManagedState> {
         self.state.load_full()
@@ -748,8 +766,16 @@ impl ManagedAuthInner {
         self: Arc<Self>,
         rejected_revision: u64,
     ) -> Result<(), OpenAiAuthError> {
-        if self.state().snapshot.revision() != rejected_revision {
+        let state = self.state();
+        if state.snapshot.revision() != rejected_revision {
             return Ok(());
+        }
+        if state.credentials.refresh_token.is_none() {
+            self.record_permanent_failure_if_unchanged(&state, Arc::from(EXTERNAL_LOGIN_REQUIRED))?;
+            if self.reload_if_changed(self.read_stored().await?)? {
+                return Ok(());
+            }
+            return Err(external_login_required());
         }
         let claim = nanocode_home::claim::Claim::new(
             refresh_claim_path(&self.auth_file),
@@ -802,7 +828,11 @@ impl ManagedAuthInner {
         }
         let attempted = self.state();
         attempted.checked_snapshot()?;
-        let refresh_token = attempted.credentials.refresh_token.clone();
+        let refresh_token = attempted
+            .credentials
+            .refresh_token
+            .clone()
+            .ok_or_else(external_login_required)?;
         let response = self
             .client
             .post(format!("{}/oauth/token", self.issuer.trim_end_matches('/')))
@@ -887,7 +917,18 @@ impl ManagedAuthInner {
         if stored.account_id != state.credentials.account_id {
             return Err(OpenAiAuthError::AccountChanged);
         }
-        if auth_record == state.auth_record {
+        if stored.refresh_token.is_some() != state.credentials.refresh_token.is_some() {
+            return Err(OpenAiAuthError::LoginRequired(Arc::from(
+                "ChatGPT login mode changed",
+            )));
+        }
+        if stored.refresh_token.is_none() {
+            if stored.access_token == state.credentials.access_token
+                || jwt_expiration(&stored.access_token).is_some_and(|expiry| expiry <= unix_now())
+            {
+                return Ok(false);
+            }
+        } else if auth_record == state.auth_record {
             return Ok(false);
         }
         self.replace_state(state.next(stored, auth_record));
@@ -919,7 +960,7 @@ fn refreshed_credentials(
         next.access_token = access_token;
     }
     if let Some(refresh_token) = refreshed.refresh {
-        next.refresh_token = refresh_token;
+        next.refresh_token = Some(refresh_token);
     }
     if let Some(id_token) = refreshed.id {
         let claims: IdClaims = decode_jwt(&id_token)
