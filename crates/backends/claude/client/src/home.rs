@@ -170,11 +170,15 @@ impl HomeHost {
     fn home() -> Result<Arc<Self>, ClaudeSubscriptionError> {
         let home =
             nanocode_home::AgentHome::from_env().map_err(|_| ClaudeSubscriptionError::Host)?;
+        Ok(Self::in_directory(home.nanocode_home()))
+    }
+
+    fn in_directory(directory: &Path) -> Arc<Self> {
         nanocode_tls::install_default_rustls_crypto_provider();
-        Ok(Arc::new(Self {
-            path: home.nanocode_home().join(FILE),
+        Arc::new(Self {
+            path: directory.join(FILE),
             http: nanocode_http::client(),
-        }))
+        })
     }
 
     fn signed_in_keys(path: &Path, known: Option<u64>) -> io::Result<Option<(u64, Vec<String>)>> {
@@ -383,14 +387,19 @@ pub(crate) struct HomeFirst {
     home: Option<Arc<HomeHost>>,
     accounts: Atom<HomeAccounts>,
     fallback: Arc<dyn ClaudeAuthProvider>,
+    suggest_login: bool,
 }
 
 impl HomeFirst {
-    pub(crate) fn new(fallback: Arc<dyn ClaudeAuthProvider>) -> Self {
+    pub(crate) fn new(directory: Option<&Path>, fallback: Arc<dyn ClaudeAuthProvider>) -> Self {
         Self {
-            home: HomeHost::home().ok(),
+            home: match directory {
+                Some(directory) => Some(HomeHost::in_directory(directory)),
+                None => HomeHost::home().ok(),
+            },
             accounts: Atom::default(),
             fallback,
+            suggest_login: directory.is_none(),
         }
     }
 
@@ -440,7 +449,11 @@ impl ClaudeAuthProvider for HomeFirst {
                     Err(_) => {}
                 }
             }
-            self.fallback.headers().await.map_err(|error| {
+            let result = self.fallback.headers().await;
+            if !self.suggest_login {
+                return result;
+            }
+            result.map_err(|error| {
                 ClaudeAuthUnavailable::new(format!(
                     "{}; sign in with /login claude or set ANTHROPIC_API_KEY",
                     error.reason()
