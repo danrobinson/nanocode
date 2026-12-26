@@ -69,6 +69,7 @@ pub enum CrossProviderParityMutation {
     CodexAnthropicFirstPartyRetarget,
     UnpricedAsZero,
     CodexServedTierIgnored,
+    CallBillingLost,
     ClaudeServedSpeedIgnored,
 }
 
@@ -84,6 +85,7 @@ impl CrossProviderParityMutation {
             "codex_anthropic_freeform_drift" => Some(Self::CodexAnthropicFreeformDrift),
             "codex_anthropic_first_party_retarget" => Some(Self::CodexAnthropicFirstPartyRetarget),
             "unpriced_as_zero" => Some(Self::UnpricedAsZero),
+            "call_billing_lost" => Some(Self::CallBillingLost),
             "codex_served_tier_ignored" => Some(Self::CodexServedTierIgnored),
             "claude_served_speed_ignored" => Some(Self::ClaudeServedSpeedIgnored),
             _ => None,
@@ -101,6 +103,7 @@ impl CrossProviderParityMutation {
             Self::CodexAnthropicFreeformDrift => "codex_anthropic_freeform_drift",
             Self::CodexAnthropicFirstPartyRetarget => "codex_anthropic_first_party_retarget",
             Self::UnpricedAsZero => "unpriced_as_zero",
+            Self::CallBillingLost => "call_billing_lost",
             Self::CodexServedTierIgnored => "codex_served_tier_ignored",
             Self::ClaudeServedSpeedIgnored => "claude_served_speed_ignored",
         }
@@ -117,6 +120,7 @@ impl CrossProviderParityMutation {
             "codex_anthropic_first_party_retarget",
             "unpriced_as_zero",
             "codex_served_tier_ignored",
+            "call_billing_lost",
             "claude_served_speed_ignored",
         ]
         .join("|")
@@ -1613,7 +1617,7 @@ async fn run_claude_openai_e2e_one(
     };
 
     let rt1 = build_runtime(Arc::clone(&transport_1)).await?;
-    let (agent1, events1) = rt1
+    let (agent1, mut events1) = rt1
         .spawn()
         .harness_model(ModelSelection::new(HarnessFamily::Claude, model))
         .thinking(Thinking::Max)
@@ -1621,7 +1625,6 @@ async fn run_claude_openai_e2e_one(
         .build()
         .await
         .map_err(|error| format!("spawn claude->{model}: {error}"))?;
-    drop(events1);
 
     let turn1 = agent1
         .prompt(PromptRequest::new("Run probe tool and summarize"))
@@ -1630,6 +1633,12 @@ async fn run_claude_openai_e2e_one(
         .result()
         .await
         .map_err(|error| format!("result1 claude->{model}: {error}"))?;
+    check_billing(
+        &mut events1,
+        turn1.usage(),
+        2,
+        nanocode::ServiceTier::Standard,
+    )?;
     if turn1.final_message != first_reply {
         return Err(format!(
             "claude->{model} turn1 final_message={:?} expected {:?}",
@@ -2755,13 +2764,12 @@ async fn codex_pricing_turn(
         .durability(store)
         .build()
         .map_err(|error| error.to_string())?;
-    let (agent, events) = runtime
+    let (agent, mut events) = runtime
         .spawn()
         .harness_model(ModelSelection::new(HarnessFamily::Codex, model))
         .build()
         .await
         .map_err(|error| error.to_string())?;
-    drop(events);
     if tier != nanocode::ServiceTier::Standard {
         agent
             .set_service_tier(tier)
@@ -2783,9 +2791,45 @@ async fn codex_pricing_turn(
     if done.final_message() != "done" {
         return Err(format!("pricing probe received {:?}", done.final_message()));
     }
+    let served_tier = tier.served(served.and_then(nanocode::ServiceTier::from_reported));
+    check_billing(&mut events, done.usage(), 1, served_tier)?;
     done.usage()
         .cloned()
         .ok_or("pricing probe lost reported tokens".to_owned())
+}
+
+pub(crate) fn check_billing(
+    events: &mut nanocode::AgentEvents,
+    usage: Option<&nanocode::TurnUsage>,
+    expected: usize,
+    tier: nanocode::ServiceTier,
+) -> Result<(), String> {
+    let usage = usage.ok_or("pricing probe lost reported tokens")?;
+    let mut calls = Vec::new();
+    while let Some(event) = events.try_recv() {
+        if let Some(billing) = event.model_call_billing().map_err(|e| e.to_string())? {
+            calls.push(billing);
+        }
+    }
+    let status = match usage.cost_status() {
+        nanocode::CostStatus::Other => nanocode::CostStatus::Unpriced,
+        status => status,
+    };
+    let amount: Option<u64> = calls.iter().map(|bill| bill.cost.nano_usd()).sum();
+    if calls.len() != expected
+        || calls
+            .iter()
+            .any(|bill| bill.service_tier != tier || bill.cost.status() != status)
+        || amount
+            != usage
+                .estimated_cost()
+                .map(|price| price.amount().nano_usd())
+    {
+        return Err(format!(
+            "call_billing_lost: {calls:?} disagrees with {expected} calls at {tier:?} for {usage:?}"
+        ));
+    }
+    Ok(())
 }
 
 struct PricingCase {
@@ -3012,7 +3056,7 @@ async fn run_codex_anthropic_e2e_one(
     };
 
     let rt1 = build_runtime(Arc::clone(&sender_1)).await?;
-    let (agent1, events1) = rt1
+    let (agent1, mut events1) = rt1
         .spawn()
         .harness_model(ModelSelection::new(HarnessFamily::Codex, model))
         .thinking(Thinking::Max)
@@ -3020,7 +3064,6 @@ async fn run_codex_anthropic_e2e_one(
         .build()
         .await
         .map_err(|error| format!("spawn codex->{model}: {error}"))?;
-    drop(events1);
 
     let turn1 = agent1
         .prompt(PromptRequest::new("Run probe tool and confirm"))
@@ -3029,6 +3072,12 @@ async fn run_codex_anthropic_e2e_one(
         .result()
         .await
         .map_err(|error| format!("result1 codex->{model}: {error}"))?;
+    check_billing(
+        &mut events1,
+        turn1.usage(),
+        2,
+        nanocode::ServiceTier::Standard,
+    )?;
     if turn1.final_message != first_reply {
         return Err(format!(
             "codex->{model} turn1 final_message={:?} expected {:?}",
@@ -3195,6 +3244,9 @@ fn run_checks(
     }
     if mutation == CrossProviderParityMutation::CodexServedTierIgnored {
         sim::mutate(Mutation::ServedTierIgnored);
+    }
+    if mutation == CrossProviderParityMutation::CallBillingLost {
+        sim::mutate(Mutation::CallBillingLost);
     }
     let checked = run_checks_mutated(seed, mutation);
     sim::mutate(Mutation::None);
