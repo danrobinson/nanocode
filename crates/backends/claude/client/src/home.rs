@@ -189,6 +189,7 @@ impl HomeHost {
         let revisioned = Revisioned::new(path);
         let current = revisioned.current()?;
         if explicit
+            && !crate::sim::mutated(crate::sim::Mutation::ExplicitLoginSymlinkFollowed)
             && (path.is_symlink()
                 || (current != 0 && path.with_added_extension(current.to_string()).is_symlink()))
         {

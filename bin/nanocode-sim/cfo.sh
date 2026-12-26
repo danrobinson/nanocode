@@ -1020,6 +1020,7 @@ default_table='
 1 canary_audit_parity_missing_refresh_selects_host_tokens canary:8 --scenario audit_parity --mutation missing_refresh_selects_host_tokens
 1 canary_audit_parity_host_token_reload_unchecked canary:8 --scenario audit_parity --mutation host_token_reload_unchecked
 1 canary_audit_parity_explicit_login_symlink_followed canary:8 --scenario audit_parity --mutation explicit_login_symlink_followed
+1 canary_audit_parity_claude_login_symlink_followed canary:8 --scenario audit_parity --mutation claude_login_symlink_followed
 1 canary_audit_parity_assistant_text_keeps_stale canary:8 --scenario audit_parity --mutation assistant_text_keeps_stale
 1 canary_audit_parity_assistant_text_ignores_run_start canary:8 --scenario audit_parity --mutation assistant_text_ignores_run_start
 1 canary_audit_parity_reported_usd_rejects_empty_object canary:8 --scenario audit_parity --mutation reported_usd_rejects_empty_object

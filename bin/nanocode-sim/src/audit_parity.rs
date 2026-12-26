@@ -98,6 +98,7 @@ pub enum AuditParityMutation {
     MissingRefreshSelectsHostTokens,
     HostTokenReloadUnchecked,
     ExplicitLoginSymlinkFollowed,
+    ClaudeLoginSymlinkFollowed,
     AssistantTextKeepsStale,
     AssistantTextIgnoresRunStart,
     ReportedUsdRejectsEmptyObject,
@@ -132,6 +133,7 @@ impl AuditParityMutation {
         Self::MissingRefreshSelectsHostTokens,
         Self::HostTokenReloadUnchecked,
         Self::ExplicitLoginSymlinkFollowed,
+        Self::ClaudeLoginSymlinkFollowed,
         Self::AssistantTextKeepsStale,
         Self::AssistantTextIgnoresRunStart,
         Self::ReportedUsdRejectsEmptyObject,
@@ -169,6 +171,7 @@ impl AuditParityMutation {
             "missing_refresh_selects_host_tokens" => Some(Self::MissingRefreshSelectsHostTokens),
             "host_token_reload_unchecked" => Some(Self::HostTokenReloadUnchecked),
             "explicit_login_symlink_followed" => Some(Self::ExplicitLoginSymlinkFollowed),
+            "claude_login_symlink_followed" => Some(Self::ClaudeLoginSymlinkFollowed),
             "assistant_text_keeps_stale" => Some(Self::AssistantTextKeepsStale),
             "assistant_text_ignores_run_start" => Some(Self::AssistantTextIgnoresRunStart),
             "reported_usd_rejects_empty_object" => Some(Self::ReportedUsdRejectsEmptyObject),
@@ -206,6 +209,7 @@ impl AuditParityMutation {
             Self::MissingRefreshSelectsHostTokens => "missing_refresh_selects_host_tokens",
             Self::HostTokenReloadUnchecked => "host_token_reload_unchecked",
             Self::ExplicitLoginSymlinkFollowed => "explicit_login_symlink_followed",
+            Self::ClaudeLoginSymlinkFollowed => "claude_login_symlink_followed",
             Self::AssistantTextKeepsStale => "assistant_text_keeps_stale",
             Self::AssistantTextIgnoresRunStart => "assistant_text_ignores_run_start",
             Self::ReportedUsdRejectsEmptyObject => "reported_usd_rejects_empty_object",
@@ -1312,12 +1316,13 @@ fn check_chatgpt_logins(
 ) -> Result<(), String> {
     let root =
         std::env::temp_dir().join(format!("nanocode-sim-logins-{}-{seed}", std::process::id()));
-    let checked = chatgpt_logins(seed, clock, &root);
+    let checked =
+        chatgpt_logins(seed, clock, &root).and_then(|()| claude_logins(seed, clock, &root));
     let removed = std::fs::remove_dir_all(&root);
     checked?;
     removed.map_err(|error| format!("login fixtures were not removed: {error}"))?;
-    stats.wire_checks += 9;
-    *digest = fnv(*digest, b"chatgpt_logins_v1");
+    stats.wire_checks += 10;
+    *digest = fnv(*digest, b"login_files_v1");
     Ok(())
 }
 
@@ -1446,6 +1451,70 @@ fn chatgpt_logins(seed: u64, clock: &Arc<Clock>, root: &std::path::Path) -> Resu
         .ok_or_else(|| format!("ChatGPT login checks did not finish (ended={ended:?})"))?
 }
 
+fn claude_ping() -> nanocode_backend_claude_client::MessagesRequest {
+    use nanocode_backend_claude_client::{Message, MessagesRequest, Role};
+    MessagesRequest {
+        model: "claude-sonnet-5-5".to_owned(),
+        max_tokens: 16,
+        cache_control: None,
+        output_config: None,
+        speed: None,
+        tool_choice: None,
+        thinking: None,
+        context_management: None,
+        compaction: None,
+        diagnostics: None,
+        system: None,
+        messages: vec![Message::text(Role::User, "ping")],
+        container: None,
+        tools: Vec::new(),
+        effort_updates: false,
+    }
+}
+
+async fn claude_login_refused(
+    name: &str,
+    directory: std::path::PathBuf,
+    refusal: &str,
+) -> Result<(), String> {
+    use nanocode_backend_claude_client::ClaudeClient;
+    match ClaudeClient::subscription_in(directory)
+        .create(&claude_ping())
+        .await
+    {
+        Err(error) if error.to_string().contains(refusal) => Ok(()),
+        Err(error) => Err(format!(
+            "the {name} login was refused for another reason: {error}"
+        )),
+        Ok(_) => Err(format!("the {name} login was used")),
+    }
+}
+
+fn claude_logins(seed: u64, clock: &Arc<Clock>, root: &std::path::Path) -> Result<(), String> {
+    let io = |error: std::io::Error| format!("login fixture: {error}");
+    let (store, linked) = (root.join("claude-store"), root.join("claude-store-linked"));
+    std::fs::create_dir_all(&store).map_err(io)?;
+    std::fs::create_dir_all(&linked).map_err(io)?;
+    std::fs::write(store.join("claude.json"), "{}").map_err(io)?;
+    std::os::unix::fs::symlink(store.join("claude.json"), linked.join("claude.json"))
+        .map_err(io)?;
+    let outcome = std::cell::RefCell::new(None);
+    let mut executor = Executor::new(
+        Arc::clone(clock),
+        Rng::derive(seed, "audit_parity_claude_logins_exec"),
+    );
+    let task: Task<'_> = Box::pin(async {
+        let checked =
+            claude_login_refused("symlinked Claude", linked, "original Claude login files").await;
+        outcome.replace(Some(checked));
+    });
+    let ended = executor.run(vec![task], Some(clock.now_ns() + 30_000_000_000));
+    while !host::spawned().is_empty() {}
+    outcome
+        .into_inner()
+        .ok_or_else(|| format!("Claude login checks did not finish (ended={ended:?})"))?
+}
+
 fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditParityStats), String> {
     let clock = Clock::new();
     let types_mutation = match mutation {
@@ -1482,14 +1551,29 @@ fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditPar
         AuditParityMutation::UsageLimitUnclassified => {
             codex_client_sim::Mutation::UsageLimitUnclassified
         }
-        AuditParityMutation::HostTokensEmptyRefreshRejected => codex_client_sim::Mutation::HostTokensEmptyRefreshRejected,
-        AuditParityMutation::MissingRefreshSelectsHostTokens => codex_client_sim::Mutation::MissingRefreshSelectsHostTokens,
-        AuditParityMutation::HostTokenReloadUnchecked => codex_client_sim::Mutation::HostTokenReloadUnchecked,
-        AuditParityMutation::ExplicitLoginSymlinkFollowed => codex_client_sim::Mutation::ExplicitLoginSymlinkFollowed,
+        AuditParityMutation::HostTokensEmptyRefreshRejected => {
+            codex_client_sim::Mutation::HostTokensEmptyRefreshRejected
+        }
+        AuditParityMutation::MissingRefreshSelectsHostTokens => {
+            codex_client_sim::Mutation::MissingRefreshSelectsHostTokens
+        }
+        AuditParityMutation::HostTokenReloadUnchecked => {
+            codex_client_sim::Mutation::HostTokenReloadUnchecked
+        }
+        AuditParityMutation::ExplicitLoginSymlinkFollowed => {
+            codex_client_sim::Mutation::ExplicitLoginSymlinkFollowed
+        }
         _ => codex_client_sim::Mutation::None,
     };
     nanocode_types_core::sim::mutate(types_mutation);
     codex_client_sim::mutate(codex_mutation);
+    nanocode_backend_claude_client::sim::mutate(
+        if mutation == AuditParityMutation::ClaudeLoginSymlinkFollowed {
+            nanocode_backend_claude_client::sim::Mutation::ExplicitLoginSymlinkFollowed
+        } else {
+            nanocode_backend_claude_client::sim::Mutation::None
+        },
+    );
     let result = host::entered(seed, &clock, || {
         let (mut digest, mut stats) = run_checks_inner(seed, &clock, mutation)?;
         check_responses_usage_cost_and_invalid_payload(seed, &clock, &mut stats, &mut digest)?;
@@ -1500,6 +1584,9 @@ fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditPar
     });
     nanocode_types_core::sim::mutate(nanocode_types_core::sim::Mutation::None);
     codex_client_sim::mutate(codex_client_sim::Mutation::None);
+    nanocode_backend_claude_client::sim::mutate(
+        nanocode_backend_claude_client::sim::Mutation::None,
+    );
     result
 }
 
