@@ -94,6 +94,10 @@ pub enum AuditParityMutation {
     RunFailureKindLost,
     ProviderRetryVetoLost,
     UsageLimitUnclassified,
+    HostTokensEmptyRefreshRejected,
+    MissingRefreshSelectsHostTokens,
+    HostTokenReloadUnchecked,
+    ExplicitLoginSymlinkFollowed,
     AssistantTextKeepsStale,
     AssistantTextIgnoresRunStart,
     ReportedUsdRejectsEmptyObject,
@@ -124,6 +128,10 @@ impl AuditParityMutation {
         Self::RunFailureKindLost,
         Self::ProviderRetryVetoLost,
         Self::UsageLimitUnclassified,
+        Self::HostTokensEmptyRefreshRejected,
+        Self::MissingRefreshSelectsHostTokens,
+        Self::HostTokenReloadUnchecked,
+        Self::ExplicitLoginSymlinkFollowed,
         Self::AssistantTextKeepsStale,
         Self::AssistantTextIgnoresRunStart,
         Self::ReportedUsdRejectsEmptyObject,
@@ -157,6 +165,10 @@ impl AuditParityMutation {
             "run_failure_kind_lost" => Some(Self::RunFailureKindLost),
             "provider_retry_veto_lost" => Some(Self::ProviderRetryVetoLost),
             "usage_limit_unclassified" => Some(Self::UsageLimitUnclassified),
+            "host_tokens_empty_refresh_rejected" => Some(Self::HostTokensEmptyRefreshRejected),
+            "missing_refresh_selects_host_tokens" => Some(Self::MissingRefreshSelectsHostTokens),
+            "host_token_reload_unchecked" => Some(Self::HostTokenReloadUnchecked),
+            "explicit_login_symlink_followed" => Some(Self::ExplicitLoginSymlinkFollowed),
             "assistant_text_keeps_stale" => Some(Self::AssistantTextKeepsStale),
             "assistant_text_ignores_run_start" => Some(Self::AssistantTextIgnoresRunStart),
             "reported_usd_rejects_empty_object" => Some(Self::ReportedUsdRejectsEmptyObject),
@@ -190,6 +202,10 @@ impl AuditParityMutation {
             Self::RunFailureKindLost => "run_failure_kind_lost",
             Self::ProviderRetryVetoLost => "provider_retry_veto_lost",
             Self::UsageLimitUnclassified => "usage_limit_unclassified",
+            Self::HostTokensEmptyRefreshRejected => "host_tokens_empty_refresh_rejected",
+            Self::MissingRefreshSelectsHostTokens => "missing_refresh_selects_host_tokens",
+            Self::HostTokenReloadUnchecked => "host_token_reload_unchecked",
+            Self::ExplicitLoginSymlinkFollowed => "explicit_login_symlink_followed",
             Self::AssistantTextKeepsStale => "assistant_text_keeps_stale",
             Self::AssistantTextIgnoresRunStart => "assistant_text_ignores_run_start",
             Self::ReportedUsdRejectsEmptyObject => "reported_usd_rejects_empty_object",
@@ -1288,6 +1304,148 @@ fn check_responses_usage_cost_and_invalid_payload(
     Ok(())
 }
 
+fn check_chatgpt_logins(
+    seed: u64,
+    clock: &Arc<Clock>,
+    stats: &mut AuditParityStats,
+    digest: &mut u64,
+) -> Result<(), String> {
+    let root =
+        std::env::temp_dir().join(format!("nanocode-sim-logins-{}-{seed}", std::process::id()));
+    let checked = chatgpt_logins(seed, clock, &root);
+    let removed = std::fs::remove_dir_all(&root);
+    checked?;
+    removed.map_err(|error| format!("login fixtures were not removed: {error}"))?;
+    stats.wire_checks += 9;
+    *digest = fnv(*digest, b"chatgpt_logins_v1");
+    Ok(())
+}
+
+fn chatgpt_logins(seed: u64, clock: &Arc<Clock>, root: &std::path::Path) -> Result<(), String> {
+    use nanocode_backend_codex::client::auth::load_chatgpt_auth;
+    use nanocode_sys::base64::URL_SAFE_NO_PAD;
+    const HOST_MODE: &str = "chatgptAuthTokens";
+    const FRESH_SECS: u64 = 86_400;
+    let io = |error: std::io::Error| format!("login fixture: {error}");
+    let jwt = |claims: Value| format!("sim.{}.sim", URL_SAFE_NO_PAD.encode(claims.to_string()));
+    let now = nanocode_platform::system_time()
+        .duration_since(nanocode_platform::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_secs();
+    let id = jwt(json!({
+        "email": "sim@example.com",
+        "https://api.openai.com/auth": {"chatgpt_account_id": "acct-sim"}
+    }));
+    let fresh = jwt(json!({"exp": now + FRESH_SECS, "sim": "first"}));
+    let renewed = jwt(json!({"exp": now + FRESH_SECS, "sim": "second"}));
+    let expired = jwt(json!({"exp": now - 1}));
+    let login = |name: &str, mode: Option<&str>, access: &str, refresh: Option<&str>| {
+        let directory = root.join(name);
+        std::fs::create_dir_all(&directory).map_err(io)?;
+        let mut tokens = json!({"id_token": id, "access_token": access, "account_id": "acct-sim"});
+        if let Some(refresh) = refresh {
+            tokens["refresh_token"] = json!(refresh);
+        }
+        let mut document = json!({"tokens": tokens});
+        if let Some(mode) = mode {
+            document["auth_mode"] = json!(mode);
+        }
+        let path = directory.join("auth.json");
+        std::fs::write(&path, document.to_string()).map_err(io)?;
+        Ok::<_, String>(path)
+    };
+    let absent = login("absent", Some(HOST_MODE), &fresh, None)?;
+    let empty = login("empty", Some(HOST_MODE), &fresh, Some(""))?;
+    let stale = login("stale", Some(HOST_MODE), &expired, None)?;
+    let ordinary = login("ordinary", None, &fresh, Some("refresh-sim"))?;
+    let unmarked = login("unmarked", None, &fresh, None)?;
+    let blank = login("blank", None, &fresh, Some(""))?;
+    let mixed = login("mixed", Some(HOST_MODE), &fresh, Some("refresh-sim"))?;
+    for (name, path) in [
+        ("unmarked", &unmarked),
+        ("blank", &blank),
+        ("mixed", &mixed),
+    ] {
+        if load_chatgpt_auth(path).is_ok() {
+            return Err(format!(
+                "the {name} login must not load: its mode and refresh token do not match"
+            ));
+        }
+    }
+    let linked = root.join("linked");
+    std::fs::create_dir_all(&linked).map_err(io)?;
+    std::os::unix::fs::symlink(&absent, linked.join("auth.json")).map_err(io)?;
+    let home = |path: &std::path::Path| {
+        path.parent()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| "login fixture has no directory".to_owned())
+    };
+    let (absent_home, empty_home, ordinary_home) =
+        (home(&absent)?, home(&empty)?, home(&ordinary)?);
+
+    let outcome = std::cell::RefCell::new(None);
+    let mut executor = Executor::new(
+        Arc::clone(clock),
+        Rng::derive(seed, "audit_parity_chatgpt_logins_exec"),
+    );
+    let task: Task<'_> = Box::pin(async {
+        let checked = async {
+            for (name, directory) in [
+                ("absent", absent_home),
+                ("empty", empty_home),
+                ("ordinary", ordinary_home),
+            ] {
+                let snapshot = OpenAiAuth::chatgpt_in(directory)
+                    .snapshot()
+                    .await
+                    .map_err(|error| format!("the {name} login did not load: {error}"))?;
+                if snapshot.bearer() != fresh {
+                    return Err(format!("the {name} login served another access token"));
+                }
+            }
+            match OpenAiAuth::chatgpt_in(linked).snapshot().await {
+                Err(error) if error.to_string().contains("original ChatGPT login files") => {}
+                other => {
+                    return Err(format!(
+                        "a symlinked login in an explicit directory was not refused: {:?}",
+                        other.map(|snapshot| snapshot.revision())
+                    ));
+                }
+            }
+            let stale = load_chatgpt_auth(&stale).map_err(|error| error.to_string())?;
+            if stale.snapshot().await.is_ok() {
+                return Err("an expired host-managed token was served".to_owned());
+            }
+            let managed = load_chatgpt_auth(&absent).map_err(|error| error.to_string())?;
+            let rejected = managed
+                .snapshot()
+                .await
+                .map_err(|error| format!("host-managed login: {error}"))?;
+            if managed.recover_unauthorized(&rejected).await.is_ok()
+                || managed.snapshot().await.is_ok()
+            {
+                return Err("a rejected host-managed token was served again".to_owned());
+            }
+            login("absent", Some(HOST_MODE), &renewed, None)?;
+            let replaced = managed
+                .snapshot()
+                .await
+                .map_err(|error| format!("replaced host-managed login: {error}"))?;
+            if replaced.bearer() != renewed {
+                return Err("the replaced host-managed token was not picked up".to_owned());
+            }
+            Ok(())
+        }
+        .await;
+        outcome.replace(Some(checked));
+    });
+    let ended = executor.run(vec![task], Some(clock.now_ns() + 30_000_000_000));
+    while !host::spawned().is_empty() {}
+    outcome
+        .into_inner()
+        .ok_or_else(|| format!("ChatGPT login checks did not finish (ended={ended:?})"))?
+}
+
 fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditParityStats), String> {
     let clock = Clock::new();
     let types_mutation = match mutation {
@@ -1324,6 +1482,10 @@ fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditPar
         AuditParityMutation::UsageLimitUnclassified => {
             codex_client_sim::Mutation::UsageLimitUnclassified
         }
+        AuditParityMutation::HostTokensEmptyRefreshRejected => codex_client_sim::Mutation::HostTokensEmptyRefreshRejected,
+        AuditParityMutation::MissingRefreshSelectsHostTokens => codex_client_sim::Mutation::MissingRefreshSelectsHostTokens,
+        AuditParityMutation::HostTokenReloadUnchecked => codex_client_sim::Mutation::HostTokenReloadUnchecked,
+        AuditParityMutation::ExplicitLoginSymlinkFollowed => codex_client_sim::Mutation::ExplicitLoginSymlinkFollowed,
         _ => codex_client_sim::Mutation::None,
     };
     nanocode_types_core::sim::mutate(types_mutation);
@@ -1332,6 +1494,7 @@ fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditPar
         let (mut digest, mut stats) = run_checks_inner(seed, &clock, mutation)?;
         check_responses_usage_cost_and_invalid_payload(seed, &clock, &mut stats, &mut digest)?;
         check_run_event_decoding(&mut stats, &mut digest)?;
+        check_chatgpt_logins(seed, &clock, &mut stats, &mut digest)?;
         check_assistant_text_reset(&mut stats, &mut digest)?;
         Ok((digest, stats))
     });

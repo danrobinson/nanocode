@@ -383,15 +383,29 @@ impl StoredCredentials {
                 path: path.to_path_buf(),
                 detail: "auth.json has no ChatGPT tokens".into(),
             })?;
-        match (document.auth_mode.as_deref(), &tokens.refresh_token) {
-            (None | Some("chatgpt"), Some(_)) | (Some("chatgptAuthTokens"), None) => {}
+        let refresh_token = match (
+            document.auth_mode.as_deref(),
+            tokens.refresh_token.as_deref(),
+        ) {
+            (None | Some("chatgpt"), Some(token)) => Some(token.to_owned()),
+            (Some("chatgptAuthTokens"), None) => None,
+            (Some("chatgptAuthTokens"), Some(""))
+                if !crate::sim::mutated(crate::sim::Mutation::HostTokensEmptyRefreshRejected) =>
+            {
+                None
+            }
+            (None, None)
+                if crate::sim::mutated(crate::sim::Mutation::MissingRefreshSelectsHostTokens) =>
+            {
+                None
+            }
             _ => {
                 return Err(ChatGptAuthError::InvalidStore {
                     path: path.to_path_buf(),
                     detail: "ChatGPT login mode and credentials do not match".into(),
                 });
             }
-        }
+        };
         let claims: IdClaims = decode_jwt(&tokens.id_token)?;
         let auth = claims.auth.unwrap_or_default();
         let account_id = tokens
@@ -405,7 +419,7 @@ impl StoredCredentials {
         let credentials = Self {
             id_token: tokens.id_token.clone(),
             access_token: tokens.access_token.clone(),
-            refresh_token: tokens.refresh_token.clone(),
+            refresh_token,
             account_id,
             email: claims
                 .email
@@ -923,8 +937,9 @@ impl ManagedAuthInner {
             )));
         }
         if stored.refresh_token.is_none() {
-            if stored.access_token == state.credentials.access_token
-                || jwt_expiration(&stored.access_token).is_some_and(|expiry| expiry <= unix_now())
+            if (stored.access_token == state.credentials.access_token
+                || jwt_expiration(&stored.access_token).is_some_and(|expiry| expiry <= unix_now()))
+                && !crate::sim::mutated(crate::sim::Mutation::HostTokenReloadUnchecked)
             {
                 return Ok(false);
             }
