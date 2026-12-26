@@ -376,16 +376,6 @@ impl StoredCredentials {
     }
 
     fn from_document(document: &CodexAuthDocument, path: &Path) -> Result<Self, ChatGptAuthError> {
-        if document
-            .auth_mode
-            .as_deref()
-            .is_some_and(|mode| mode != "chatgpt")
-        {
-            return Err(ChatGptAuthError::InvalidStore {
-                path: path.to_path_buf(),
-                detail: "Codex is not logged in with ChatGPT".into(),
-            });
-        }
         let tokens = document
             .tokens
             .as_ref()
@@ -393,6 +383,15 @@ impl StoredCredentials {
                 path: path.to_path_buf(),
                 detail: "auth.json has no ChatGPT tokens".into(),
             })?;
+        match (document.auth_mode.as_deref(), &tokens.refresh_token) {
+            (None | Some("chatgpt"), Some(_)) | (Some("chatgptAuthTokens"), None) => {}
+            _ => {
+                return Err(ChatGptAuthError::InvalidStore {
+                    path: path.to_path_buf(),
+                    detail: "ChatGPT login mode and credentials do not match".into(),
+                });
+            }
+        }
         let claims: IdClaims = decode_jwt(&tokens.id_token)?;
         let auth = claims.auth.unwrap_or_default();
         let account_id = tokens
@@ -772,10 +771,10 @@ impl ManagedAuthInner {
             return Ok(());
         }
         if state.credentials.refresh_token.is_none() {
+            self.record_permanent_failure_if_unchanged(&state, Arc::from(EXTERNAL_LOGIN_REQUIRED))?;
             if self.reload_if_changed(self.read_stored().await?)? {
                 return Ok(());
             }
-            self.record_permanent_failure_if_unchanged(&state, Arc::from(EXTERNAL_LOGIN_REQUIRED))?;
             return Err(external_login_required());
         }
         let claim = nanocode_home::claim::Claim::new(
@@ -918,7 +917,18 @@ impl ManagedAuthInner {
         if stored.account_id != state.credentials.account_id {
             return Err(OpenAiAuthError::AccountChanged);
         }
-        if auth_record == state.auth_record {
+        if stored.refresh_token.is_some() != state.credentials.refresh_token.is_some() {
+            return Err(OpenAiAuthError::LoginRequired(Arc::from(
+                "ChatGPT login mode changed",
+            )));
+        }
+        if stored.refresh_token.is_none() {
+            if stored.access_token == state.credentials.access_token
+                || jwt_expiration(&stored.access_token).is_some_and(|expiry| expiry <= unix_now())
+            {
+                return Ok(false);
+            }
+        } else if auth_record == state.auth_record {
             return Ok(false);
         }
         self.replace_state(state.next(stored, auth_record));

@@ -13,7 +13,7 @@ use nanocode_platform::Instant;
 use nanocode_sync::mpsc;
 use nanocode_sync::{Stream, future::poll_fn};
 use nanocode_trace::{Instrument, info_span};
-use nanocode_types::events::RunFailureKind;
+use nanocode_types::events::{RunFailure, RunFailureKind};
 
 use crate::client::{
     ContentItem, EventSink, MessageRole, ResponseEvent, ResponseItem, ResponsesAttempt,
@@ -358,10 +358,17 @@ impl From<ResponsesServiceError> for ResponseError {
 }
 
 impl nanocode_agent_types::BackendFailure for ResponseError {
-    fn failure_kind(&self) -> RunFailureKind {
-        self.responses_error().map_or(
-            RunFailureKind::Provider,
-            crate::client::ResponsesError::failure_kind,
+    fn run_failure(&self) -> RunFailure {
+        let Some(source) = self.responses_error() else {
+            return RunFailure::new(RunFailureKind::Provider);
+        };
+        let advice = source.retry_advice();
+        RunFailure::provider(
+            source.failure_kind(),
+            advice.is_some(),
+            advice
+                .and_then(|a| a.server_delay)
+                .map(|d| d.remaining_delay()),
         )
     }
 

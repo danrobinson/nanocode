@@ -1617,7 +1617,7 @@ async fn run_claude_openai_e2e_one(
     };
 
     let rt1 = build_runtime(Arc::clone(&transport_1)).await?;
-    let (agent1, events1) = rt1
+    let (agent1, mut events1) = rt1
         .spawn()
         .harness_model(ModelSelection::new(HarnessFamily::Claude, model))
         .thinking(Thinking::Max)
@@ -1625,7 +1625,6 @@ async fn run_claude_openai_e2e_one(
         .build()
         .await
         .map_err(|error| format!("spawn claude->{model}: {error}"))?;
-    drop(events1);
 
     let turn1 = agent1
         .prompt(PromptRequest::new("Run probe tool and summarize"))
@@ -1634,6 +1633,12 @@ async fn run_claude_openai_e2e_one(
         .result()
         .await
         .map_err(|error| format!("result1 claude->{model}: {error}"))?;
+    check_billing(
+        &mut events1,
+        turn1.usage(),
+        2,
+        nanocode::ServiceTier::Standard,
+    )?;
     if turn1.final_message != first_reply {
         return Err(format!(
             "claude->{model} turn1 final_message={:?} expected {:?}",
@@ -2786,34 +2791,45 @@ async fn codex_pricing_turn(
     if done.final_message() != "done" {
         return Err(format!("pricing probe received {:?}", done.final_message()));
     }
-    let usage = done.usage().ok_or("pricing probe lost reported tokens")?;
+    let served_tier = tier.served(served.and_then(nanocode::ServiceTier::from_reported));
+    check_billing(&mut events, done.usage(), 1, served_tier)?;
+    done.usage()
+        .cloned()
+        .ok_or("pricing probe lost reported tokens".to_owned())
+}
+
+pub(crate) fn check_billing(
+    events: &mut nanocode::AgentEvents,
+    usage: Option<&nanocode::TurnUsage>,
+    expected: usize,
+    tier: nanocode::ServiceTier,
+) -> Result<(), String> {
+    let usage = usage.ok_or("pricing probe lost reported tokens")?;
     let mut calls = Vec::new();
     while let Some(event) = events.try_recv() {
-        if let Some(billing) = event
-            .model_call_billing()
-            .map_err(|error| error.to_string())?
-        {
+        if let Some(billing) = event.model_call_billing().map_err(|e| e.to_string())? {
             calls.push(billing);
         }
     }
-    let [bill] = calls.as_slice() else {
-        return Err(format!(
-            "pricing probe expected one call bill, got {calls:?}"
-        ));
+    let status = match usage.cost_status() {
+        nanocode::CostStatus::Other => nanocode::CostStatus::Unpriced,
+        status => status,
     };
-    let served_tier = tier.served(served.and_then(nanocode::ServiceTier::from_reported));
-    if bill.service_tier != served_tier
-        || bill.cost.nano_usd()
+    let amount: Option<u64> = calls.iter().map(|bill| bill.cost.nano_usd()).sum();
+    if calls.len() != expected
+        || calls
+            .iter()
+            .any(|bill| bill.service_tier != tier || bill.cost.status() != status)
+        || amount
             != usage
                 .estimated_cost()
                 .map(|price| price.amount().nano_usd())
-        || bill.cost.status() != usage.cost_status()
     {
         return Err(format!(
-            "call_billing_lost: {bill:?} disagrees with {served_tier:?} {usage:?}"
+            "call_billing_lost: {calls:?} disagrees with {expected} calls at {tier:?} for {usage:?}"
         ));
     }
-    Ok(usage.clone())
+    Ok(())
 }
 
 struct PricingCase {
@@ -3040,7 +3056,7 @@ async fn run_codex_anthropic_e2e_one(
     };
 
     let rt1 = build_runtime(Arc::clone(&sender_1)).await?;
-    let (agent1, events1) = rt1
+    let (agent1, mut events1) = rt1
         .spawn()
         .harness_model(ModelSelection::new(HarnessFamily::Codex, model))
         .thinking(Thinking::Max)
@@ -3048,7 +3064,6 @@ async fn run_codex_anthropic_e2e_one(
         .build()
         .await
         .map_err(|error| format!("spawn codex->{model}: {error}"))?;
-    drop(events1);
 
     let turn1 = agent1
         .prompt(PromptRequest::new("Run probe tool and confirm"))
@@ -3057,6 +3072,12 @@ async fn run_codex_anthropic_e2e_one(
         .result()
         .await
         .map_err(|error| format!("result1 codex->{model}: {error}"))?;
+    check_billing(
+        &mut events1,
+        turn1.usage(),
+        2,
+        nanocode::ServiceTier::Standard,
+    )?;
     if turn1.final_message != first_reply {
         return Err(format!(
             "codex->{model} turn1 final_message={:?} expected {:?}",

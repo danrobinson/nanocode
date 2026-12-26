@@ -49,11 +49,13 @@ pub enum Mutation {
     ChildInheritsParentSessionCacheKey,
     ServedTierIgnored,
     CallBillingLost,
+    CallBillingReplayed,
     ToolFileOmitted,
     InputFileUngated,
     ViewPdfDecodedAsImage,
     NestedPdfHidden,
     CompactionWithoutTemplate,
+    ReportedModelDropped,
     CompactionUsageDropped,
     CancelLeavesToolUnsettled,
 }

@@ -249,7 +249,8 @@ default_table='
 1 canary_executor_foreign_drive canary:40 --scenario executor --mutation foreign_drive
 1 canary_executor_unroused canary:40 --scenario executor --mutation unroused
 1 canary_executor_strands_blocked canary:40 --scenario executor --mutation strands_blocked
-1 canary_cost_model_call_scope_dropped canary:8 --scenario cost --mutation model_call_scope_dropped
+2 cost pass --scenario cost
+1 canary_cost_cache_counted_twice canary:8 --scenario cost --mutation cache_counted_twice
 8 board pass --scenario board
 2 board_twice pass --scenario board --twice
 1 board_pinned_squatted_ids pass --scenario board --seed 1795147396000000556
@@ -358,6 +359,7 @@ default_table='
 1 canary_codex_result_untruncated canary:16 --scenario steer_carry --mutation codex_result_untruncated
 1 canary_codex_facts_redispatches canary:16 --scenario steer_carry --mutation codex_facts_redispatches
 1 canary_codex_facts_round_unreplayed canary:16 --scenario steer_carry --mutation codex_facts_round_unreplayed
+1 canary_call_billing_replayed canary:8 --scenario steer_carry --mutation call_billing_replayed
 1 canary_antigravity_facts_resume_executes canary:16 --scenario steer_carry --mutation antigravity_facts_resume_executes
 1 canary_antigravity_facts_turn_unseeded canary:16 --scenario steer_carry --mutation antigravity_facts_turn_unseeded
 1 canary_antigravity_facts_redispatches canary:16 --scenario steer_carry --mutation antigravity_facts_redispatches
@@ -1013,6 +1015,7 @@ default_table='
 1 canary_audit_parity_run_terminal_drops_duration_ms canary:8 --scenario audit_parity --mutation run_terminal_drops_duration_ms
 1 canary_audit_parity_run_notice_as_error canary:8 --scenario audit_parity --mutation run_notice_as_error
 1 canary_audit_parity_run_failure_kind_lost canary:8 --scenario audit_parity --mutation run_failure_kind_lost
+1 canary_audit_parity_provider_retry_veto_lost canary:8 --scenario audit_parity --mutation provider_retry_veto_lost
 1 canary_audit_parity_assistant_text_keeps_stale canary:8 --scenario audit_parity --mutation assistant_text_keeps_stale
 1 canary_audit_parity_assistant_text_ignores_run_start canary:8 --scenario audit_parity --mutation assistant_text_ignores_run_start
 1 canary_audit_parity_reported_usd_rejects_empty_object canary:8 --scenario audit_parity --mutation reported_usd_rejects_empty_object
@@ -1068,6 +1071,7 @@ default_table='
 1 canary_prompt_cache_codex_file_estimated_by_length canary:8 --scenario prompt_cache --mutation codex_file_estimated_by_length
 1 canary_prompt_cache_codex_retained_file_uncharged canary:8 --scenario prompt_cache --mutation codex_retained_file_uncharged
 1 canary_prompt_cache_codex_nested_pdf_hidden canary:8 --scenario prompt_cache --mutation codex_nested_pdf_hidden
+1 canary_prompt_cache_codex_reported_model_dropped canary:8 --scenario prompt_cache --mutation codex_reported_model_dropped
 1 canary_prompt_cache_codex_compaction_usage_dropped canary:8 --scenario prompt_cache --mutation codex_compaction_usage_dropped
 1 canary_prompt_cache_agy_resume_rebuilds_prefix canary:8 --scenario prompt_cache --mutation agy_resume_rebuilds_prefix
 1 canary_prompt_cache_agy_fork_prefix_diverges canary:8 --scenario prompt_cache --mutation agy_fork_prefix_diverges

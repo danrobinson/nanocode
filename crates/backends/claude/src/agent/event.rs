@@ -40,7 +40,7 @@ pub(super) struct RunStarted<'a> {
 pub(super) struct RunFinished<'a> {
     pub(super) status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) failure_kind: Option<nanocode_agent_core::events::RunFailureKind>,
+    pub(super) failure: Option<nanocode_agent_core::events::RunFailure>,
     pub(super) model: &'a str,
     pub(super) reasoning_mode: &'a str,
     pub(super) effort: &'a str,
@@ -78,7 +78,8 @@ pub(super) struct ModelCallCompleted<'a> {
     pub(super) time_to_dispatch_ns: Option<u64>,
     pub(super) tool_calls: usize,
     pub(super) usage: ModelCallUsage,
-    pub(super) billing: nanocode_types::events::ModelCallBilling,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) billing: Option<nanocode_types::events::ModelCallBilling>,
     pub(super) speed: &'static str,
     pub(super) timing: CallTiming,
     #[serde(skip_serializing_if = "Option::is_none")]

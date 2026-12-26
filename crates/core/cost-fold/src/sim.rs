@@ -7,7 +7,7 @@ pub enum Mutation {
     RetriesCounted,
     RollupSkipsChild,
     OrphanSubagents,
-    ModelCallScopeDropped,
+    CacheCountedTwice,
 }
 
 static MUTATION: AtomicU8 = AtomicU8::new(Mutation::None as u8);

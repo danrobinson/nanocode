@@ -77,14 +77,10 @@ fn emit_model_call_completed(
                 ),
                 total_tokens: input_tokens.saturating_add(response.usage.output_tokens),
             },
-            billing: ModelCallBilling {
-                service_tier: if response.usage.served_fast(speed) {
-                    ServiceTier::Fast
-                } else {
-                    ServiceTier::Standard
-                },
+            billing: (!timing.replayed).then(|| ModelCallBilling {
+                service_tier: ServiceTier::from_fast_mode(response.usage.served_fast(speed)),
                 cost,
-            },
+            }),
             speed: match speed {
                 Some(crate::Speed::Fast) => "fast",
                 Some(crate::Speed::Standard) | None => "standard",
@@ -395,7 +391,7 @@ pub(super) fn request_response<'a>(
                     },
                     None,
                     HedgeOutcome::Unneeded,
-                    request.speed,
+                    None,
                     &carried,
                 );
                 return Ok(ResponseOutcome {
@@ -466,7 +462,7 @@ pub(super) fn request_response<'a>(
                     },
                     None,
                     HedgeOutcome::Unneeded,
-                    request.speed,
+                    None,
                     &carried,
                 );
                 return Ok(ResponseOutcome {

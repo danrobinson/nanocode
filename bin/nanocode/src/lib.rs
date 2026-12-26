@@ -786,6 +786,7 @@ async fn escalation_model(
         )
         .into());
     }
+    host.config.clients.check_auth_model(route, &model)?;
     Ok(model)
 }
 

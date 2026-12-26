@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::{io, path::PathBuf};
 
-use nanocode_types_core::events::RunFailureKind;
+use nanocode_types_core::events::{RunFailure, RunFailureKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionPolicyDisposition {
@@ -374,8 +374,8 @@ impl NanocodeError {
 pub type Result<T> = std::result::Result<T, NanocodeError>;
 
 pub trait BackendFailure: std::error::Error + Send + Sync + 'static {
-    fn failure_kind(&self) -> RunFailureKind {
-        RunFailureKind::Provider
+    fn run_failure(&self) -> RunFailure {
+        RunFailure::new(RunFailureKind::Provider)
     }
 
     fn requires_image_repair(&self) -> bool {

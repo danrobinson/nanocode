@@ -395,6 +395,10 @@ impl ModelRun {
                 call_index,
                 model: model.as_str(),
                 response_id: &response.id,
+                reported_model: response.reported_model.as_deref().filter(|name| {
+                    !name.trim().is_empty()
+                        && !crate::sim::mutated(crate::sim::Mutation::ReportedModelDropped)
+                }),
                 attempt,
                 connection_generation,
                 status: &response.status,
@@ -404,7 +408,9 @@ impl ModelRun {
                 tool_calls: response.code_calls.len(),
                 usage: response.usage.as_ref(),
                 hedge: response.hedge,
-                billing: cost.billing(served),
+                billing: (!replayed
+                    || crate::sim::mutated(crate::sim::Mutation::CallBillingReplayed))
+                .then(|| cost.billing(served.effective_for_model(model))),
                 speed: service_tier.as_str(),
                 timing: ModelCallTiming::new(
                     replayed,

@@ -15,6 +15,7 @@ pub struct ModelCallBilling {
     content = "cost_nano_usd",
     rename_all = "snake_case"
 )]
+#[non_exhaustive]
 pub enum ModelCallCost {
     EstimatedFromUsage(u64),
     ReportedByProvider(u64),

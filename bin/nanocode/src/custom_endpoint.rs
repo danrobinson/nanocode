@@ -70,6 +70,7 @@ pub(crate) fn subscriptions(
     .chain(OPENAI_CREDENTIALS)
     .chain(ANTHROPIC_CREDENTIALS.map(|(name, _)| name))
     .find(|name| env(name).is_some())
+    .or_else(|| crate::vertex_claude::enabled().then_some(crate::vertex_claude::USE_VERTEX))
     {
         return Err(format!(
             "unset {name} to use --auth-home for subscription logins"
@@ -78,10 +79,7 @@ pub(crate) fn subscriptions(
     let directory = home
         .canonicalize()
         .map_err(|error| format!("--auth-home: {error}"))?;
-    let auth = nanocode::codex::OpenAiAuth::chatgpt_in(directory.clone());
-    Ok(clients
-        .openai(move || nanocode::OpenAi::builder(auth.clone()))
-        .claude(move || nanocode::claude::ClaudeClient::subscription_in(directory.clone())))
+    Ok(clients.subscriptions(directory))
 }
 
 pub fn apply(clients: ModelClients, gateway: bool) -> Result<ModelClients, String> {

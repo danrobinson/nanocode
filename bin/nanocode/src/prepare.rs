@@ -1,25 +1,5 @@
 use super::*;
 
-impl SessionArgs {
-    pub(super) fn check_auth_model(
-        &self,
-        route: host::Route,
-        model: &ModelSelection,
-    ) -> Result<()> {
-        if self.auth_home.is_none() {
-            return Ok(());
-        }
-        let family = model.family();
-        if route == host::Route::Native
-            && ((family == nanocode::HarnessFamily::Codex && model.is_openai_model())
-                || (family == nanocode::HarnessFamily::Claude && model.is_anthropic_model()))
-        {
-            return Ok(());
-        }
-        Err("--auth-home requires a native Codex or Claude model on its own harness".into())
-    }
-}
-
 #[inline(never)]
 pub(super) fn prepare<'a>(
     args: &'a SessionArgs,
@@ -126,7 +106,7 @@ pub(super) fn prepare<'a>(
                 )
             }
         };
-        args.check_auth_model(route, &model)?;
+        clients.check_auth_model(route, &model)?;
         if let Some(gateway) = &gateway
             && route == host::Route::Native
         {

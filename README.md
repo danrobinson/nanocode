@@ -142,37 +142,30 @@ The terminal UI says when a newer release is out, and on macOS and Linux `nanoco
 
 `nc default` saves the harness, model, thinking and tier every new session starts with: `nc default claude opus high fast`. `nc default` alone shows them and where they come from, and `nc default reset` clears them. `--model`, `--harness`, `--thinking`, `--tier` and `NANOCODE_MODEL` still win for one run. In the terminal UI, `/default` saves the selected settings and `/default show` displays them.
 
-### Share subscription logins between sessions
+### Stop a run
+
+On Unix, a single `nanocode exec` run stops its managed commands on `SIGTERM`, `SIGINT`, or `SIGHUP`. Deliberately detached commands can outlive the run. `SIGKILL` cannot run cleanup; on Linux, supervisors can run `nanocode` in a dedicated cgroup and stop that cgroup to stop the entire local process tree.
+
+### Share subscription logins
 
 ```sh
 nanocode exec --home "$PWD/worker-1" --auth-home "$HOME/.nanocode" --model sol "Run the checks"
 ```
 
-`exec --auth-home DIR` takes an existing absolute directory. All cooperating processes on a
-machine should use the same directory and original files so they share refresh coordination.
-Sessions, defaults and logs stay in the usual session home. This option selects file-based
-native subscriptions and conflicts with API keys, gateway routing and custom endpoints.
-It skips the macOS Keychain. Use it only for trusted processes with permission to read and
-update those logins.
+Use `--auth-home` to share file-based subscriptions among trusted workers on one machine.
+Point each worker at the same existing absolute directory so refreshes coordinate on the original files.
+Keep separate session histories, logs and defaults with `--home`.
 
-- Codex reads `auth.json` and `chatgpt-accounts/*.json`. With no `tokens.refresh_token`, the
-  caller owns renewal. Nanocode rereads the file on expiry or rejection and requires the
-  same account. An empty refresh token is invalid.
-- Claude prefers its revisioned `claude.json` store and falls back to Claude Code's
-  `.credentials.json` in the same directory. A caller managing its own renewal must replace
-  the file before the five-minute refresh margin.
+Codex reads `auth.json` and `chatgpt-accounts/*.json`.
+Claude prefers `claude.json` and falls back to `.credentials.json` in that directory.
+Workers need permission to read and update these files.
+
+This option limits execution to native Codex and Claude subscriptions.
+It bypasses saved endpoints, saved API keys and the macOS Keychain.
+Unset API keys, endpoint overrides and Vertex routing before use.
+Login and logout commands still use their usual home.
 
 Native SDK callers can use `OpenAiAuth::chatgpt_in(dir)` and `ClaudeClient::subscription_in(dir)`.
-Login and logout still use the normal home.
-
-### Observe a run
-
-`nanocode exec --json` streams [turn events](docs/turn-events.md). The SDK exposes the same
-per-call prices, context limits and terminal failure categories.
-
-### Stop a run
-
-On Unix, a single `nanocode exec` run stops its managed commands on `SIGTERM`, `SIGINT`, or `SIGHUP`. Deliberately detached commands can outlive the run. `SIGKILL` cannot run cleanup; on Linux, supervisors can run `nanocode` in a dedicated cgroup and stop that cgroup to stop the entire local process tree.
 
 ### Pair a hand
 

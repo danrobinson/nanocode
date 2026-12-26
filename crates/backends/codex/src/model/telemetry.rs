@@ -8,7 +8,7 @@ use crate::client::{
     tower::{ResponsePipelineStats, ResponseTiming},
     transport::TransportStatsDelta,
 };
-use nanocode_agent_core::events::RunFailureKind;
+use nanocode_agent_core::events::RunFailure;
 use nanocode_agent_core::hedge::HedgeOutcome;
 use nanocode_platform::Instant;
 use nanocode_types::events::{ModelCallBilling, ModelCallCost};
@@ -62,6 +62,8 @@ pub(super) struct ModelCallCompleted<'a> {
     pub(super) call_index: u32,
     pub(super) model: &'a str,
     pub(super) response_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reported_model: Option<&'a str>,
     pub(super) attempt: u32,
     pub(super) connection_generation: u32,
     pub(super) status: &'a str,
@@ -72,7 +74,8 @@ pub(super) struct ModelCallCompleted<'a> {
     pub(super) usage: Option<&'a Usage>,
     #[serde(skip_serializing_if = "HedgeOutcome::unneeded")]
     pub(super) hedge: HedgeOutcome,
-    pub(super) billing: ModelCallBilling,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) billing: Option<ModelCallBilling>,
     pub(super) speed: &'static str,
     pub(super) timing: ModelCallTiming,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -457,7 +460,7 @@ impl RunStats {
 }
 
 pub(super) fn terminal_payload<'a>(
-    (status, failure_kind): (&'static str, Option<RunFailureKind>),
+    (status, failure): (&'static str, Option<RunFailure>),
     elapsed: Duration,
     config: &'a ModelConfig,
     model: crate::client::Model,
@@ -467,7 +470,7 @@ pub(super) fn terminal_payload<'a>(
 ) -> TerminalPayload<'a> {
     TerminalPayload {
         status,
-        failure_kind,
+        failure,
         model: model.as_str(),
         reasoning_mode: config.reasoning_mode.as_str(),
         effort: thinking.as_str(),
@@ -512,7 +515,7 @@ pub(super) struct RunError<'a> {
 pub(super) struct TerminalPayload<'a> {
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    failure_kind: Option<RunFailureKind>,
+    failure: Option<RunFailure>,
     model: &'a str,
     reasoning_mode: &'static str,
     effort: &'static str,

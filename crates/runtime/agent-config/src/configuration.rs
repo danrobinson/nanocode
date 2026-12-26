@@ -7,17 +7,20 @@ use std::{
 
 #[cfg(nanocode_gates_only)]
 use crate::gates_durability::{self as durability, CheckpointFormat, SessionStore, SharedStore};
-use nanocode_agent_core::{AgentHandle, BackendId, ModelSelection, Result, backend::BackendFuture};
-use nanocode_agent_core::{NanocodeError, events::RunFailureKind};
+use nanocode_agent_core::{
+    AgentHandle, BackendId, ModelSelection, NanocodeError, Result,
+    backend::BackendFuture,
+    events::{RunFailure, RunFailureKind},
+};
 #[cfg(not(nanocode_gates_only))]
 use nanocode_durability::{self as durability, CheckpointFormat, SessionStore, SharedStore};
 use nanocode_tool_host::{Tools, ToolsBuildError, image::ImageHistory};
 
 #[must_use]
-pub fn run_failure_kind(error: &NanocodeError) -> RunFailureKind {
+pub fn run_failure(error: &NanocodeError) -> RunFailure {
     use durability::{Error, StoreError};
     use nanocode_tool_host::embedded::CodeModeHostError;
-    match error {
+    RunFailure::new(match error {
         NanocodeError::TurnCancelled => RunFailureKind::Cancelled,
         NanocodeError::TurnStopped | NanocodeError::AgentStopped => RunFailureKind::Interrupted,
         NanocodeError::ExecutionPolicy { source, .. } | NanocodeError::Backend { source, .. }
@@ -31,12 +34,16 @@ pub fn run_failure_kind(error: &NanocodeError) -> RunFailureKind {
             RunFailureKind::Uncertain
         }
         NanocodeError::ExecutionPolicy { .. }
+        | NanocodeError::ExecutionPolicyNotConfigured
+        | NanocodeError::ExecutionPolicyCapabilityUnsupported { .. }
+        | NanocodeError::ExecutionPolicyBranchUnsupported { .. }
         | NanocodeError::ExecutionPolicyOwnerStopped
         | NanocodeError::InvalidExecutionPolicy(_)
         | NanocodeError::ExecutionPayload(_) => RunFailureKind::ExecutionPolicy,
-        NanocodeError::Response(error) => error.failure_kind(),
+        NanocodeError::Response(error) => return error.run_failure(),
+        NanocodeError::Shutdown(source) => return run_failure(source),
         _ => RunFailureKind::Unknown,
-    }
+    })
 }
 
 pub type AgentResult = Result<(crate::Agent, crate::AgentEvents)>;
