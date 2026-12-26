@@ -105,12 +105,7 @@ pub(super) fn failure_kind(event: &str) -> RunFailureKind {
         return RunFailureKind::Provider;
     };
     match event.code().or_else(|| event.error()?.kind.as_deref()) {
-        Some(
-            "rate_limit_exceeded"
-            | "turn_rate_limit_exceeded"
-            | "usage_limit_reached"
-            | "insufficient_quota",
-        ) => RunFailureKind::RateLimit,
+        Some("rate_limit_exceeded" | "turn_rate_limit_exceeded") => RunFailureKind::RateLimit,
         Some(
             "server_is_overloaded"
             | "slow_down"
@@ -156,11 +151,30 @@ pub(super) fn api_error_throttle(event: &str) -> Option<Option<std::time::Durati
                 "usage_limit_reached" | "rate_limit_exceeded" | "insufficient_quota"
             )
         });
-    throttled.then(|| {
-        error
-            .and_then(|error| error.resets_in_seconds)
-            .map(std::time::Duration::from_secs)
-    })
+    throttled.then(|| error.and_then(ApiErrorDetail::limit_reset))
+}
+
+pub(super) fn api_error_usage_limit(event: &str) -> Option<Option<std::time::Duration>> {
+    if crate::sim::mutated(crate::sim::Mutation::UsageLimitUnclassified) {
+        return None;
+    }
+    let event: ApiErrorEnvelope = serde_json::from_str(event).ok()?;
+    let error = event.error();
+    [event.code(), error.and_then(|error| error.kind.as_deref())]
+        .into_iter()
+        .flatten()
+        .any(|code| {
+            matches!(
+                code,
+                "usage_limit_reached"
+                    | "insufficient_quota"
+                    | "credit_balance_exhausted"
+                    | "api_key_spend_limit_exceeded"
+                    | "project_spend_limit_exceeded"
+                    | "organization_spend_limit_exceeded"
+            )
+        })
+        .then(|| error.and_then(ApiErrorDetail::limit_reset))
 }
 
 pub(super) fn api_error_is_connection_expired(event: &str) -> bool {
@@ -428,6 +442,22 @@ struct ApiErrorDetail {
     retry_after: Option<f64>,
     #[serde(default)]
     resets_in_seconds: Option<u64>,
+    #[serde(default)]
+    resets_at: Option<i64>,
+}
+
+impl ApiErrorDetail {
+    fn limit_reset(&self) -> Option<std::time::Duration> {
+        self.resets_in_seconds
+            .map(std::time::Duration::from_secs)
+            .or_else(|| {
+                let at = std::time::Duration::from_secs(u64::try_from(self.resets_at?).ok()?);
+                nanocode_platform::UNIX_EPOCH
+                    .checked_add(at)?
+                    .duration_since(nanocode_platform::system_time())
+                    .ok()
+            })
+    }
 }
 
 #[derive(Deserialize)]

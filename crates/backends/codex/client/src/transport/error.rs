@@ -8,8 +8,8 @@ use super::RetryAfter;
 use super::api_error::{
     api_error_code_message, api_error_has_code, api_error_is_checkpoint_missing,
     api_error_is_connection_expired, api_error_is_content_filter, api_error_is_response_failure,
-    api_error_is_terminal, api_error_status, api_error_throttle, invalid_tool_schema_path,
-    retryable_api_error, retryable_api_error_received,
+    api_error_is_terminal, api_error_status, api_error_throttle, api_error_usage_limit,
+    invalid_tool_schema_path, retryable_api_error, retryable_api_error_received,
 };
 
 #[derive(Debug)]
@@ -399,7 +399,20 @@ impl ResponsesError {
         })
     }
 
+    pub(crate) fn usage_limit(&self) -> Option<Option<std::time::Duration>> {
+        match self {
+            Self::Api { event, .. } => api_error_usage_limit(event),
+            Self::HttpRejected { body, .. } | Self::HandshakeRejected { body, .. } => {
+                api_error_usage_limit(body)
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn failure_kind(&self) -> RunFailureKind {
+        if self.usage_limit().is_some() {
+            return RunFailureKind::UsageLimit;
+        }
         match self {
             Self::Authorization { .. } | Self::InvalidAuthorization { .. } => RunFailureKind::Auth,
             Self::HandshakeRejected { status, .. } | Self::HttpRejected { status, .. } => {

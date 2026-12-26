@@ -370,6 +370,7 @@ impl nanocode_agent_types::BackendFailure for ResponseError {
                 .and_then(|a| a.server_delay)
                 .map(|d| d.remaining_delay()),
         )
+        .limit_resets_after(source.usage_limit().flatten())
     }
 
     fn requires_image_repair(&self) -> bool {

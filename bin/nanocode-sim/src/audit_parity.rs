@@ -93,6 +93,7 @@ pub enum AuditParityMutation {
     RunNoticeAsError,
     RunFailureKindLost,
     ProviderRetryVetoLost,
+    UsageLimitUnclassified,
     AssistantTextKeepsStale,
     AssistantTextIgnoresRunStart,
     ReportedUsdRejectsEmptyObject,
@@ -122,6 +123,7 @@ impl AuditParityMutation {
         Self::RunNoticeAsError,
         Self::RunFailureKindLost,
         Self::ProviderRetryVetoLost,
+        Self::UsageLimitUnclassified,
         Self::AssistantTextKeepsStale,
         Self::AssistantTextIgnoresRunStart,
         Self::ReportedUsdRejectsEmptyObject,
@@ -154,6 +156,7 @@ impl AuditParityMutation {
             "run_notice_as_error" => Some(Self::RunNoticeAsError),
             "run_failure_kind_lost" => Some(Self::RunFailureKindLost),
             "provider_retry_veto_lost" => Some(Self::ProviderRetryVetoLost),
+            "usage_limit_unclassified" => Some(Self::UsageLimitUnclassified),
             "assistant_text_keeps_stale" => Some(Self::AssistantTextKeepsStale),
             "assistant_text_ignores_run_start" => Some(Self::AssistantTextIgnoresRunStart),
             "reported_usd_rejects_empty_object" => Some(Self::ReportedUsdRejectsEmptyObject),
@@ -186,6 +189,7 @@ impl AuditParityMutation {
             Self::RunNoticeAsError => "run_notice_as_error",
             Self::RunFailureKindLost => "run_failure_kind_lost",
             Self::ProviderRetryVetoLost => "provider_retry_veto_lost",
+            Self::UsageLimitUnclassified => "usage_limit_unclassified",
             Self::AssistantTextKeepsStale => "assistant_text_keeps_stale",
             Self::AssistantTextIgnoresRunStart => "assistant_text_ignores_run_start",
             Self::ReportedUsdRejectsEmptyObject => "reported_usd_rejects_empty_object",
@@ -464,6 +468,7 @@ fn check_run_event_decoding(stats: &mut AuditParityStats, digest: &mut u64) -> R
     check_run_error_and_notice()?;
     check_failure_kinds()?;
     check_provider_retry()?;
+    check_usage_limit()?;
     check_pi_and_codex_run_events()?;
     stats.wire_checks += 15;
     *digest = fnv(*digest, b"run_event_decoding");
@@ -559,6 +564,74 @@ fn check_provider_retry() -> Result<(), String> {
         || veto.retry_after_ms.is_some()
     {
         return Err(format!("ignored retry veto: {veto:?}"));
+    }
+    Ok(())
+}
+
+fn check_usage_limit() -> Result<(), String> {
+    use nanocode_agent::configuration::run_failure;
+    use nanocode_agent_core::NanocodeError;
+    const RESET_SECS: u64 = 14_400;
+    let exhausted = nanocode::codex::ResponseError::from(ResponsesError::Api {
+        event: format!(
+            r#"{{"type":"error","status":429,"error":{{"type":"usage_limit_reached","message":"limit reached","resets_in_seconds":{RESET_SECS}}}}}"#
+        ),
+        retry_after: None,
+    });
+    let limit = run_failure(&NanocodeError::from(exhausted));
+    if limit.kind != RunFailureKind::UsageLimit
+        || limit.provider_retryable != Some(false)
+        || limit.retry_after_ms.is_some()
+        || limit.limit_resets_after_ms != Some(RESET_SECS * 1_000)
+    {
+        return Err(format!("usage limit lost its kind or reset: {limit:?}"));
+    }
+    let now = nanocode_platform::system_time()
+        .duration_since(nanocode_platform::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_secs();
+    let dated = nanocode::codex::ResponseError::from(ResponsesError::HttpRejected {
+        status: 429,
+        body: format!(
+            r#"{{"error":{{"type":"usage_limit_reached","message":"limit reached","resets_at":{}}}}}"#,
+            now + RESET_SECS
+        ),
+        retry_after: None,
+        should_retry: None,
+    });
+    let dated = run_failure(&NanocodeError::from(dated));
+    if dated.kind != RunFailureKind::UsageLimit
+        || !dated
+            .limit_resets_after_ms
+            .is_some_and(|reset| reset > 0 && reset <= RESET_SECS * 1_000)
+    {
+        return Err(format!(
+            "dated usage limit lost its kind or reset: {dated:?}"
+        ));
+    }
+    let credits = nanocode::codex::ResponseError::from(ResponsesError::HttpRejected {
+        status: 429,
+        body: r#"{"error":{"code":"credit_balance_exhausted","message":"no credits"}}"#.to_owned(),
+        retry_after: None,
+        should_retry: None,
+    });
+    let credits = run_failure(&NanocodeError::from(credits));
+    if credits.kind != RunFailureKind::UsageLimit || credits.limit_resets_after_ms.is_some() {
+        return Err(format!("exhausted credits misreported: {credits:?}"));
+    }
+    let throttled = nanocode::codex::ResponseError::from(ResponsesError::Api {
+        event: r#"{"type":"error","status":429,"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#.to_owned(),
+        retry_after: None,
+    });
+    let rate = run_failure(&NanocodeError::from(throttled));
+    if rate.kind != RunFailureKind::RateLimit || rate.limit_resets_after_ms.is_some() {
+        return Err(format!("rate limit misreported as a usage limit: {rate:?}"));
+    }
+    let wire = serde_json::to_value(limit).map_err(|error| error.to_string())?;
+    if wire
+        != json!({"kind": "usage_limit", "provider_retryable": false, "limit_resets_after_ms": RESET_SECS * 1_000})
+    {
+        return Err(format!("unexpected usage limit wire shape: {wire}"));
     }
     Ok(())
 }
@@ -1247,6 +1320,9 @@ fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditPar
     let codex_mutation = match mutation {
         AuditParityMutation::InvalidPayloadEchoesRawEvent => {
             codex_client_sim::Mutation::InvalidPayloadEchoesRawEvent
+        }
+        AuditParityMutation::UsageLimitUnclassified => {
+            codex_client_sim::Mutation::UsageLimitUnclassified
         }
         _ => codex_client_sim::Mutation::None,
     };
