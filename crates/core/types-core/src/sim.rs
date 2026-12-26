@@ -14,6 +14,7 @@ pub enum Mutation {
     ReportedUsdRejectsEmptyObject,
     RunFailureKindLost,
     ProviderRetryVetoLost,
+    UnknownCostStatusRefused,
 }
 
 static MUTATION: AtomicU8 = AtomicU8::new(Mutation::None as u8);

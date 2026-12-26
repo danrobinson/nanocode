@@ -1015,6 +1015,7 @@ default_table='
 1 canary_audit_parity_run_notice_as_error canary:8 --scenario audit_parity --mutation run_notice_as_error
 1 canary_audit_parity_run_failure_kind_lost canary:8 --scenario audit_parity --mutation run_failure_kind_lost
 1 canary_audit_parity_provider_retry_veto_lost canary:8 --scenario audit_parity --mutation provider_retry_veto_lost
+1 canary_audit_parity_unknown_cost_status_refused canary:8 --scenario audit_parity --mutation unknown_cost_status_refused
 1 canary_audit_parity_usage_limit_unclassified canary:8 --scenario audit_parity --mutation usage_limit_unclassified
 1 canary_audit_parity_host_tokens_empty_refresh_rejected canary:8 --scenario audit_parity --mutation host_tokens_empty_refresh_rejected
 1 canary_audit_parity_missing_refresh_selects_host_tokens canary:8 --scenario audit_parity --mutation missing_refresh_selects_host_tokens

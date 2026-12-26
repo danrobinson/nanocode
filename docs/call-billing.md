@@ -27,6 +27,9 @@ Each amount covers one call. One dollar equals 1,000,000,000 nano-USD.
 | `unpriced` | The backend lacks a price. The amount is absent. |
 | `usage_not_reported` | The backend lacks usage. The amount is absent. |
 
+A status this build does not know decodes as `ModelCallCost::Other` with no amount, whether or
+not the producer sent one. Treat it as unpriced. An unknown `service_tier` is still an error.
+
 Hedge input estimates follow the backend's turn pricing. For Claude, a provider charge takes
 precedence over the estimate. A recovered response can lack the original hedge or tier.
 Calls with `timing.replayed` set to `true` omit `billing`. Skip those calls. Older producers

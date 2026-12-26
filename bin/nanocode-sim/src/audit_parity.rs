@@ -20,9 +20,9 @@ use nanocode_agent_core::{
     ClaudeModel, Thinking,
     events::{
         AgentEvent, AgentEventData, AgentEventKind, AssistantDelta, AssistantEvent,
-        AssistantMessage, AssistantText, EventPayload, ModelCallCompleted, ModelCallFailed,
-        ModelCallStarted, ModelEvent, RunEvent, RunFailureKind, RunStarted, RunStatus,
-        TransportEvent,
+        AssistantMessage, AssistantText, EventPayload, ModelCallBilling, ModelCallCompleted,
+        ModelCallCost, ModelCallFailed, ModelCallStarted, ModelEvent, RunEvent, RunFailureKind,
+        RunStarted, RunStatus, TransportEvent,
     },
 };
 use nanocode_backend_claude_client::{
@@ -58,7 +58,10 @@ use nanocode_tool_host::{
     FunctionHandler, FunctionTool, Tool, ToolContext, ToolInput, code_mode_spec,
     embedded::{EmbeddedToolRuntime, HostFuture},
 };
-use nanocode_types_core::{pricing::UsdAmount, responses::Usage as ResponsesUsage};
+use nanocode_types_core::{
+    pricing::{CostStatus, ServiceTier, UsdAmount},
+    responses::Usage as ResponsesUsage,
+};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -93,6 +96,7 @@ pub enum AuditParityMutation {
     RunNoticeAsError,
     RunFailureKindLost,
     ProviderRetryVetoLost,
+    UnknownCostStatusRefused,
     UsageLimitUnclassified,
     HostTokensEmptyRefreshRejected,
     MissingRefreshSelectsHostTokens,
@@ -128,6 +132,7 @@ impl AuditParityMutation {
         Self::RunNoticeAsError,
         Self::RunFailureKindLost,
         Self::ProviderRetryVetoLost,
+        Self::UnknownCostStatusRefused,
         Self::UsageLimitUnclassified,
         Self::HostTokensEmptyRefreshRejected,
         Self::MissingRefreshSelectsHostTokens,
@@ -166,6 +171,7 @@ impl AuditParityMutation {
             "run_notice_as_error" => Some(Self::RunNoticeAsError),
             "run_failure_kind_lost" => Some(Self::RunFailureKindLost),
             "provider_retry_veto_lost" => Some(Self::ProviderRetryVetoLost),
+            "unknown_cost_status_refused" => Some(Self::UnknownCostStatusRefused),
             "usage_limit_unclassified" => Some(Self::UsageLimitUnclassified),
             "host_tokens_empty_refresh_rejected" => Some(Self::HostTokensEmptyRefreshRejected),
             "missing_refresh_selects_host_tokens" => Some(Self::MissingRefreshSelectsHostTokens),
@@ -204,6 +210,7 @@ impl AuditParityMutation {
             Self::RunNoticeAsError => "run_notice_as_error",
             Self::RunFailureKindLost => "run_failure_kind_lost",
             Self::ProviderRetryVetoLost => "provider_retry_veto_lost",
+            Self::UnknownCostStatusRefused => "unknown_cost_status_refused",
             Self::UsageLimitUnclassified => "usage_limit_unclassified",
             Self::HostTokensEmptyRefreshRejected => "host_tokens_empty_refresh_rejected",
             Self::MissingRefreshSelectsHostTokens => "missing_refresh_selects_host_tokens",
@@ -489,8 +496,9 @@ fn check_run_event_decoding(stats: &mut AuditParityStats, digest: &mut u64) -> R
     check_failure_kinds()?;
     check_provider_retry()?;
     check_usage_limit()?;
+    check_call_billing()?;
     check_pi_and_codex_run_events()?;
-    stats.wire_checks += 15;
+    stats.wire_checks += 20;
     *digest = fnv(*digest, b"run_event_decoding");
     Ok(())
 }
@@ -584,6 +592,86 @@ fn check_provider_retry() -> Result<(), String> {
         || veto.retry_after_ms.is_some()
     {
         return Err(format!("ignored retry veto: {veto:?}"));
+    }
+    Ok(())
+}
+
+fn call_billing(billing: Value) -> Result<Option<ModelCallBilling>, String> {
+    AgentEvent {
+        protocol_version: 1,
+        request_id: Arc::from("t1"),
+        seq: 1,
+        kind: AgentEventKind::ModelCallCompleted,
+        payload: EventPayload::encode(&json!({ "call_index": 1, "billing": billing }))
+            .map_err(|error| error.to_string())?,
+    }
+    .model_call_billing()
+    .map_err(|error| format!("unknown_cost_status_refused: {billing}: {error}"))
+}
+
+fn check_call_billing() -> Result<(), String> {
+    let known = [
+        (
+            "estimated_from_usage",
+            Some(7),
+            ModelCallCost::EstimatedFromUsage(7),
+        ),
+        (
+            "reported_by_provider",
+            Some(0),
+            ModelCallCost::ReportedByProvider(0),
+        ),
+        ("unpriced", None, ModelCallCost::Unpriced),
+        ("usage_not_reported", None, ModelCallCost::UsageNotReported),
+    ];
+    for (status, amount, cost) in known {
+        let mut billing = json!({ "service_tier": "priority", "cost_status": status });
+        if let Some(amount) = amount {
+            billing["cost_nano_usd"] = json!(amount);
+        }
+        let decoded = call_billing(billing.clone())?;
+        let expected = ModelCallBilling {
+            service_tier: ServiceTier::Priority,
+            cost,
+        };
+        if decoded != Some(expected)
+            || serde_json::to_value(expected).map_err(|error| error.to_string())? != billing
+        {
+            return Err(format!("call billing {billing} decoded to {decoded:?}"));
+        }
+    }
+    for billing in [
+        json!({ "service_tier": "standard", "cost_status": "settled_in_credits" }),
+        json!({
+            "service_tier": "standard", "cost_status": "settled_in_credits", "cost_nano_usd": 9
+        }),
+    ] {
+        let decoded = call_billing(billing.clone())?;
+        let Some(decoded) = decoded else {
+            return Err(format!(
+                "unknown_cost_status_refused: {billing} decoded to nothing"
+            ));
+        };
+        if decoded.cost != ModelCallCost::Other
+            || decoded.cost.status() != CostStatus::Other
+            || decoded.cost.nano_usd().is_some()
+            || decoded.service_tier != ServiceTier::Standard
+        {
+            return Err(format!(
+                "unknown_cost_status_refused: {billing} decoded to {decoded:?}"
+            ));
+        }
+    }
+    if call_billing(Value::Null)?.is_some() {
+        return Err("absent call billing decoded to a charge".to_owned());
+    }
+    for billing in [
+        json!({ "service_tier": "standard", "cost_status": "estimated_from_usage" }),
+        json!({ "service_tier": "standard", "cost_status": "unpriced", "cost_nano_usd": 9 }),
+    ] {
+        if let Ok(decoded) = call_billing(billing.clone()) {
+            return Err(format!("call billing {billing} decoded to {decoded:?}"));
+        }
     }
     Ok(())
 }
@@ -1529,6 +1617,9 @@ fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditPar
         }
         AuditParityMutation::ProviderRetryVetoLost => {
             nanocode_types_core::sim::Mutation::ProviderRetryVetoLost
+        }
+        AuditParityMutation::UnknownCostStatusRefused => {
+            nanocode_types_core::sim::Mutation::UnknownCostStatusRefused
         }
         AuditParityMutation::RunNoticeAsError => {
             nanocode_types_core::sim::Mutation::RunNoticeAsError
