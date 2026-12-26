@@ -69,6 +69,7 @@ pub enum CrossProviderParityMutation {
     CodexAnthropicFirstPartyRetarget,
     UnpricedAsZero,
     CodexServedTierIgnored,
+    CallBillingLost,
     ClaudeServedSpeedIgnored,
 }
 
@@ -84,6 +85,7 @@ impl CrossProviderParityMutation {
             "codex_anthropic_freeform_drift" => Some(Self::CodexAnthropicFreeformDrift),
             "codex_anthropic_first_party_retarget" => Some(Self::CodexAnthropicFirstPartyRetarget),
             "unpriced_as_zero" => Some(Self::UnpricedAsZero),
+            "call_billing_lost" => Some(Self::CallBillingLost),
             "codex_served_tier_ignored" => Some(Self::CodexServedTierIgnored),
             "claude_served_speed_ignored" => Some(Self::ClaudeServedSpeedIgnored),
             _ => None,
@@ -101,6 +103,7 @@ impl CrossProviderParityMutation {
             Self::CodexAnthropicFreeformDrift => "codex_anthropic_freeform_drift",
             Self::CodexAnthropicFirstPartyRetarget => "codex_anthropic_first_party_retarget",
             Self::UnpricedAsZero => "unpriced_as_zero",
+            Self::CallBillingLost => "call_billing_lost",
             Self::CodexServedTierIgnored => "codex_served_tier_ignored",
             Self::ClaudeServedSpeedIgnored => "claude_served_speed_ignored",
         }
@@ -117,6 +120,7 @@ impl CrossProviderParityMutation {
             "codex_anthropic_first_party_retarget",
             "unpriced_as_zero",
             "codex_served_tier_ignored",
+            "call_billing_lost",
             "claude_served_speed_ignored",
         ]
         .join("|")
@@ -2755,13 +2759,12 @@ async fn codex_pricing_turn(
         .durability(store)
         .build()
         .map_err(|error| error.to_string())?;
-    let (agent, events) = runtime
+    let (agent, mut events) = runtime
         .spawn()
         .harness_model(ModelSelection::new(HarnessFamily::Codex, model))
         .build()
         .await
         .map_err(|error| error.to_string())?;
-    drop(events);
     if tier != nanocode::ServiceTier::Standard {
         agent
             .set_service_tier(tier)
@@ -2783,9 +2786,34 @@ async fn codex_pricing_turn(
     if done.final_message() != "done" {
         return Err(format!("pricing probe received {:?}", done.final_message()));
     }
-    done.usage()
-        .cloned()
-        .ok_or("pricing probe lost reported tokens".to_owned())
+    let usage = done.usage().ok_or("pricing probe lost reported tokens")?;
+    let mut calls = Vec::new();
+    while let Some(event) = events.try_recv() {
+        if let Some(billing) = event
+            .model_call_billing()
+            .map_err(|error| error.to_string())?
+        {
+            calls.push(billing);
+        }
+    }
+    let [bill] = calls.as_slice() else {
+        return Err(format!(
+            "pricing probe expected one call bill, got {calls:?}"
+        ));
+    };
+    let served_tier = tier.served(served.and_then(nanocode::ServiceTier::from_reported));
+    if bill.service_tier != served_tier
+        || bill.cost.nano_usd()
+            != usage
+                .estimated_cost()
+                .map(|price| price.amount().nano_usd())
+        || bill.cost.status() != usage.cost_status()
+    {
+        return Err(format!(
+            "call_billing_lost: {bill:?} disagrees with {served_tier:?} {usage:?}"
+        ));
+    }
+    Ok(usage.clone())
 }
 
 struct PricingCase {
@@ -3195,6 +3223,9 @@ fn run_checks(
     }
     if mutation == CrossProviderParityMutation::CodexServedTierIgnored {
         sim::mutate(Mutation::ServedTierIgnored);
+    }
+    if mutation == CrossProviderParityMutation::CallBillingLost {
+        sim::mutate(Mutation::CallBillingLost);
     }
     let checked = run_checks_mutated(seed, mutation);
     sim::mutate(Mutation::None);

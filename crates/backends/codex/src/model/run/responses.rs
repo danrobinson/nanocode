@@ -367,8 +367,9 @@ impl ModelRun {
             record_usage(&span, usage, model, served);
         }
         self.stats.model_duration_ns += duration_ns;
+        let mut cost = crate::model::telemetry::UsageCost::default();
         if let Some(usage) = &response.usage {
-            self.stats.usage.add(usage, model, served);
+            cost = self.stats.usage.add(usage, model, served);
             if response.hedge.dispatched() {
                 let duplicate = Usage {
                     input_tokens: usage.input_tokens,
@@ -376,7 +377,7 @@ impl ModelRun {
                     total_tokens: usage.input_tokens,
                     ..Usage::default()
                 };
-                self.stats.usage.add(&duplicate, model, served);
+                cost = cost.merge(self.stats.usage.add(&duplicate, model, served));
                 self.stats.hedge_input_tokens = self
                     .stats
                     .hedge_input_tokens
@@ -399,6 +400,7 @@ impl ModelRun {
                 tool_calls: response.code_calls.len(),
                 usage: response.usage.as_ref(),
                 hedge: response.hedge,
+                billing: cost.billing(served),
                 speed: service_tier.as_str(),
                 timing: ModelCallTiming::new(
                     replayed,
