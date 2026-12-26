@@ -43,3 +43,21 @@ optional `auto_compact_token_limit`. A compaction threshold can be lower than th
 
 Read `usage.input_tokens` on the matching completion for the size of that call's input.
 This includes cached tokens. After compaction, use the latest sample instead of a running sum.
+
+## Run failures
+
+Read `payload.failure_kind` on `run.failed` with `AgentEvent::run_failure_kind()`.
+Older producers can omit the field. Keep `run.error` notices separate from terminal outcomes.
+
+| Category | Source |
+| --- | --- |
+| `auth`, `rate_limit`, `service_unavailable` | Credentials, limits or provider availability |
+| `timeout`, `transport` | Request deadlines or transport failures |
+| `request_rejected`, `context_window_exceeded` | Rejected requests or oversized contexts |
+| `cancelled`, `interrupted` | Explicit cancellation or interruption |
+| `execution_policy`, `uncertain` | Execution policy errors or some operations with unknown delivery |
+| `provider`, `unknown` | Other provider errors or failures without a typed cause |
+
+These categories describe the final error. No category guarantees a safe retry. Check the
+durable record before repeating any operation with possible side effects. A replay that
+preserves only an error message reports `unknown`.

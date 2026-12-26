@@ -8,6 +8,7 @@ use crate::client::{
     tower::{ResponsePipelineStats, ResponseTiming},
     transport::TransportStatsDelta,
 };
+use nanocode_agent_core::events::RunFailureKind;
 use nanocode_agent_core::hedge::HedgeOutcome;
 use nanocode_platform::Instant;
 use nanocode_types::events::{ModelCallBilling, ModelCallCost};
@@ -456,7 +457,7 @@ impl RunStats {
 }
 
 pub(super) fn terminal_payload<'a>(
-    terminal_status: &'static str,
+    (status, failure_kind): (&'static str, Option<RunFailureKind>),
     elapsed: Duration,
     config: &'a ModelConfig,
     model: crate::client::Model,
@@ -465,7 +466,8 @@ pub(super) fn terminal_payload<'a>(
     usage: &'a TurnUsage,
 ) -> TerminalPayload<'a> {
     TerminalPayload {
-        status: terminal_status,
+        status,
+        failure_kind,
         model: model.as_str(),
         reasoning_mode: config.reasoning_mode.as_str(),
         effort: thinking.as_str(),
@@ -509,6 +511,8 @@ pub(super) struct RunError<'a> {
 #[derive(Serialize)]
 pub(super) struct TerminalPayload<'a> {
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_kind: Option<RunFailureKind>,
     model: &'a str,
     reasoning_mode: &'static str,
     effort: &'static str,

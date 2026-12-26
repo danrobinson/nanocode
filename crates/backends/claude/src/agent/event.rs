@@ -39,6 +39,8 @@ pub(super) struct RunStarted<'a> {
 #[derive(Serialize)]
 pub(super) struct RunFinished<'a> {
     pub(super) status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) failure_kind: Option<nanocode_agent_core::events::RunFailureKind>,
     pub(super) model: &'a str,
     pub(super) reasoning_mode: &'a str,
     pub(super) effort: &'a str,

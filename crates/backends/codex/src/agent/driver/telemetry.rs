@@ -1,5 +1,6 @@
 use super::*;
 
+use nanocode_agent_core::events::RunFailureKind;
 use serde::Serialize;
 
 pub(super) fn agent_compact_span(
@@ -95,6 +96,11 @@ pub(super) fn emit_replayed_terminal(
         ReplayedTerminal {
             replayed: true,
             status,
+            failure_kind: match status {
+                "completed" => None,
+                "cancelled" => Some(RunFailureKind::Cancelled),
+                _ => Some(RunFailureKind::Unknown),
+            },
             model: config.model.as_str(),
             reasoning_mode: config.reasoning_mode.as_str(),
             effort: thinking.as_str(),
@@ -131,6 +137,8 @@ pub(super) fn emit_replayed_terminal(
 struct ReplayedTerminal<'a> {
     replayed: bool,
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_kind: Option<RunFailureKind>,
     model: &'a str,
     reasoning_mode: &'static str,
     effort: &'static str,

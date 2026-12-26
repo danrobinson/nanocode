@@ -142,6 +142,11 @@ The terminal UI says when a newer release is out, and on macOS and Linux `nanoco
 
 `nc default` saves the harness, model, thinking and tier every new session starts with: `nc default claude opus high fast`. `nc default` alone shows them and where they come from, and `nc default reset` clears them. `--model`, `--harness`, `--thinking`, `--tier` and `NANOCODE_MODEL` still win for one run. In the terminal UI, `/default` saves the selected settings and `/default show` displays them.
 
+### Observe a run
+
+`nanocode exec --json` streams [turn events](docs/turn-events.md). The SDK exposes the same
+per-call prices, context limits and terminal failure categories.
+
 ### Stop a run
 
 On Unix, a single `nanocode exec` run stops its managed commands on `SIGTERM`, `SIGINT`, or `SIGHUP`. Deliberately detached commands can outlive the run. `SIGKILL` cannot run cleanup; on Linux, supervisors can run `nanocode` in a dedicated cgroup and stop that cgroup to stop the entire local process tree.

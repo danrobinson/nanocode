@@ -13,6 +13,7 @@ use nanocode_platform::Instant;
 use nanocode_sync::mpsc;
 use nanocode_sync::{Stream, future::poll_fn};
 use nanocode_trace::{Instrument, info_span};
+use nanocode_types::events::RunFailureKind;
 
 use crate::client::{
     ContentItem, EventSink, MessageRole, ResponseEvent, ResponseItem, ResponsesAttempt,
@@ -357,6 +358,13 @@ impl From<ResponsesServiceError> for ResponseError {
 }
 
 impl nanocode_agent_types::BackendFailure for ResponseError {
+    fn failure_kind(&self) -> RunFailureKind {
+        self.responses_error().map_or(
+            RunFailureKind::Provider,
+            crate::client::ResponsesError::failure_kind,
+        )
+    }
+
     fn requires_image_repair(&self) -> bool {
         matches!(
             self.responses_error(),

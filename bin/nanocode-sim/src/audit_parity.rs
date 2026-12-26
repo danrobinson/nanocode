@@ -21,7 +21,8 @@ use nanocode_agent_core::{
     events::{
         AgentEvent, AgentEventData, AgentEventKind, AssistantDelta, AssistantEvent,
         AssistantMessage, AssistantText, EventPayload, ModelCallCompleted, ModelCallFailed,
-        ModelCallStarted, ModelEvent, RunEvent, RunStarted, RunStatus, TransportEvent,
+        ModelCallStarted, ModelEvent, RunEvent, RunFailureKind, RunStarted, RunStatus,
+        TransportEvent,
     },
 };
 use nanocode_backend_claude_client::{
@@ -90,6 +91,7 @@ pub enum AuditParityMutation {
     RunTerminalRejectsNullUsage,
     RunTerminalDropsDurationMs,
     RunNoticeAsError,
+    RunFailureKindLost,
     AssistantTextKeepsStale,
     AssistantTextIgnoresRunStart,
     ReportedUsdRejectsEmptyObject,
@@ -117,6 +119,7 @@ impl AuditParityMutation {
         Self::RunTerminalRejectsNullUsage,
         Self::RunTerminalDropsDurationMs,
         Self::RunNoticeAsError,
+        Self::RunFailureKindLost,
         Self::AssistantTextKeepsStale,
         Self::AssistantTextIgnoresRunStart,
         Self::ReportedUsdRejectsEmptyObject,
@@ -147,6 +150,7 @@ impl AuditParityMutation {
             "run_terminal_rejects_null_usage" => Some(Self::RunTerminalRejectsNullUsage),
             "run_terminal_drops_duration_ms" => Some(Self::RunTerminalDropsDurationMs),
             "run_notice_as_error" => Some(Self::RunNoticeAsError),
+            "run_failure_kind_lost" => Some(Self::RunFailureKindLost),
             "assistant_text_keeps_stale" => Some(Self::AssistantTextKeepsStale),
             "assistant_text_ignores_run_start" => Some(Self::AssistantTextIgnoresRunStart),
             "reported_usd_rejects_empty_object" => Some(Self::ReportedUsdRejectsEmptyObject),
@@ -177,6 +181,7 @@ impl AuditParityMutation {
             Self::RunTerminalRejectsNullUsage => "run_terminal_rejects_null_usage",
             Self::RunTerminalDropsDurationMs => "run_terminal_drops_duration_ms",
             Self::RunNoticeAsError => "run_notice_as_error",
+            Self::RunFailureKindLost => "run_failure_kind_lost",
             Self::AssistantTextKeepsStale => "assistant_text_keeps_stale",
             Self::AssistantTextIgnoresRunStart => "assistant_text_ignores_run_start",
             Self::ReportedUsdRejectsEmptyObject => "reported_usd_rejects_empty_object",
@@ -446,8 +451,9 @@ fn check_run_event_decoding(stats: &mut AuditParityStats, digest: &mut u64) -> R
     }
     check_claude_run_events()?;
     check_run_error_and_notice()?;
+    check_failure_kinds()?;
     check_pi_and_codex_run_events()?;
-    stats.wire_checks += 13;
+    stats.wire_checks += 14;
     *digest = fnv(*digest, b"run_event_decoding");
     Ok(())
 }
@@ -509,6 +515,59 @@ fn check_claude_run_events() -> Result<(), String> {
     .is_ok()
     {
         return Err("partial EventUsage object unexpectedly decoded".to_owned());
+    }
+    Ok(())
+}
+
+fn check_failure_kinds() -> Result<(), String> {
+    use nanocode_agent::configuration::run_failure_kind;
+    use nanocode_agent_core::{BackendFailure, NanocodeError};
+    use nanocode_tool_host::embedded::CodeModeHostError;
+    let claude = nanocode::claude::ClaudeError::Http {
+        status: 429,
+        body: "timeout".to_owned(),
+        retry_after: None,
+        should_retry: Some(false),
+    };
+    let codex = nanocode::codex::ResponseError::from(ResponsesError::HttpRejected {
+        status: 401,
+        body: "rate limit".to_owned(),
+        retry_after: None,
+        should_retry: None,
+    });
+    let replay = NanocodeError::ReplayedExecutionFailed("HTTP 429".to_owned());
+    let uncertain = NanocodeError::execution_policy("host", CodeModeHostError::new("unsent"));
+    let unsent = NanocodeError::execution_policy("host", CodeModeHostError::unsent("unknown"));
+    let unanswered =
+        nanocode::durability::agent_store_error(nanocode::durability::StoreError::Unanswered {
+            call: "append",
+            scope: "test".to_owned(),
+            within_ms: 1,
+        });
+    for (actual, expected) in [
+        (claude.failure_kind(), RunFailureKind::RateLimit),
+        (
+            run_failure_kind(&NanocodeError::from(codex)),
+            RunFailureKind::Auth,
+        ),
+        (run_failure_kind(&replay), RunFailureKind::Unknown),
+        (run_failure_kind(&uncertain), RunFailureKind::Uncertain),
+        (run_failure_kind(&unanswered), RunFailureKind::Uncertain),
+        (run_failure_kind(&unsent), RunFailureKind::ExecutionPolicy),
+        (
+            run_failure_kind(&NanocodeError::TurnCancelled),
+            RunFailureKind::Cancelled,
+        ),
+        (
+            RunFailureKind::from_http_status(529),
+            RunFailureKind::ServiceUnavailable,
+        ),
+    ] {
+        if actual != expected {
+            return Err(format!(
+                "expected {expected:?} failure, received {actual:?}"
+            ));
+        }
     }
     Ok(())
 }
@@ -912,7 +971,7 @@ fn check_responses_usage_cost_and_invalid_payload(
                 .exposure(nanocode_tool_host::ToolExposure::DirectOnly)
                 .build()
                 .map_err(|err| format!("empty tools build: {err}"))?;
-            let (agent, _events) = openai
+            let (agent, mut events) = openai
                 .into_builder()
                 .workspace(std::env::temp_dir())
                 .tools(empty_tools)
@@ -965,6 +1024,22 @@ fn check_responses_usage_cost_and_invalid_payload(
                 }
                 Err(err) => err.to_string(),
             };
+            let mut failed = None;
+            while let Some(event) = events.try_recv() {
+                let kind = event
+                    .run_failure_kind()
+                    .map_err(|error| error.to_string())?;
+                if event.kind == AgentEventKind::RunFailed {
+                    failed = kind;
+                } else if kind.is_some() {
+                    return Err(format!("unexpected failure on {:?}", event.kind));
+                }
+            }
+            if failed != Some(RunFailureKind::Provider) {
+                return Err(format!(
+                    "malformed response lost its failure kind: {failed:?}"
+                ));
+            }
             if err_text.contains("private_field_sentinel")
                 || err_text.contains("secret_tool_schema_sentinel")
             {
@@ -1102,6 +1177,9 @@ fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditPar
         }
         AuditParityMutation::RunTerminalDropsDurationMs => {
             nanocode_types_core::sim::Mutation::RunTerminalDropsDurationMs
+        }
+        AuditParityMutation::RunFailureKindLost => {
+            nanocode_types_core::sim::Mutation::RunFailureKindLost
         }
         AuditParityMutation::RunNoticeAsError => {
             nanocode_types_core::sim::Mutation::RunNoticeAsError

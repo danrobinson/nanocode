@@ -111,6 +111,40 @@ pub enum AgentEventKind {
     ModelConnectionFailed,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RunFailureKind {
+    Cancelled,
+    Interrupted,
+    Auth,
+    RateLimit,
+    ServiceUnavailable,
+    RequestRejected,
+    Timeout,
+    Transport,
+    Provider,
+    ContextWindowExceeded,
+    ExecutionPolicy,
+    Uncertain,
+    #[serde(other)]
+    Unknown,
+}
+
+impl RunFailureKind {
+    #[must_use]
+    pub const fn from_http_status(status: u16) -> Self {
+        match status {
+            401 | 403 => Self::Auth,
+            408 | 504 => Self::Timeout,
+            429 => Self::RateLimit,
+            500 | 502 | 503 | 529 => Self::ServiceUnavailable,
+            400..=499 => Self::RequestRejected,
+            _ => Self::Provider,
+        }
+    }
+}
+
 impl AgentEventKind {
     #[must_use]
     pub const fn is_terminal(self) -> bool {
@@ -149,6 +183,20 @@ impl AgentEvent {
             model_elapsed_ns: Option<u64>,
         }
         serde_json::from_str::<Payload>(self.payload.get()).map(|value| value.model_elapsed_ns)
+    }
+
+    pub fn run_failure_kind(&self) -> Result<Option<RunFailureKind>, serde_json::Error> {
+        #[derive(Deserialize)]
+        struct Payload {
+            failure_kind: Option<RunFailureKind>,
+        }
+        if self.kind != AgentEventKind::RunFailed
+            || crate::sim::mutated(crate::sim::Mutation::RunFailureKindLost)
+        {
+            return Ok(None);
+        }
+        self.decode_payload::<Payload>()
+            .map(|value| value.failure_kind)
     }
 
     fn decode_run_error(&self) -> Result<super::RunEvent, serde_json::Error> {

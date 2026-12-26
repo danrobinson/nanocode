@@ -7,7 +7,7 @@ use crate::request::Request;
 use nanocode_agent_core::{
     BackendError, BackendFailure, CostStatus, GeminiTokens, NanocodeError, ReportedTurnUsage,
     Result, SideAnswer, TurnResult, TurnUsage,
-    events::{AgentEventKind, AgentEventPublisher},
+    events::{AgentEventKind, AgentEventPublisher, RunFailureKind},
     input::{Prompt, PromptMessageRole},
 };
 use nanocode_backend_antigravity_client::{
@@ -191,6 +191,7 @@ pub(crate) struct ModelFailure {
     message: String,
     retryable: bool,
     overflow: bool,
+    kind: RunFailureKind,
 }
 
 impl std::fmt::Display for ModelFailure {
@@ -202,6 +203,10 @@ impl std::fmt::Display for ModelFailure {
 impl std::error::Error for ModelFailure {}
 
 impl BackendFailure for ModelFailure {
+    fn failure_kind(&self) -> RunFailureKind {
+        self.kind
+    }
+
     fn retryable(&self) -> bool {
         self.retryable
     }
@@ -212,9 +217,16 @@ impl BackendFailure for ModelFailure {
 }
 
 fn model_error(error: &ClientError) -> NanocodeError {
-    if matches!(error, ClientError::Interrupted(_)) {
-        return NanocodeError::TurnStopped;
-    }
+    let kind = match error {
+        ClientError::Interrupted(_) => return NanocodeError::TurnStopped,
+        ClientError::Status { status, .. } => RunFailureKind::from_http_status(*status),
+        ClientError::Transport(_) => RunFailureKind::Transport,
+        ClientError::Auth(_) | ClientError::SubscriptionAuth(_) | ClientError::PlanAuth(_) => {
+            RunFailureKind::Auth
+        }
+        ClientError::Blocked(_) | ClientError::InvalidRequest(_) => RunFailureKind::RequestRejected,
+        ClientError::Decode(_) => RunFailureKind::Provider,
+    };
     let overflow = error.is_context_overflow();
     let retryable = error.retryable();
     assert!(!(overflow && retryable));
@@ -223,6 +235,7 @@ fn model_error(error: &ClientError) -> NanocodeError {
         message: error.to_string(),
         retryable,
         overflow,
+        kind,
     })))
 }
 

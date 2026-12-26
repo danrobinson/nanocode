@@ -14,6 +14,7 @@ use std::{
 
 use nanocode_agent_types::{ClaudeTokens, EstimatedUsdCost, ServiceTier, UsdAmount};
 use nanocode_sync::{Stream, StreamExt, stream};
+use nanocode_types_core::events::RunFailureKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -201,6 +202,25 @@ impl ClaudeError {
 }
 
 impl nanocode_agent_types::BackendFailure for ClaudeError {
+    fn failure_kind(&self) -> RunFailureKind {
+        match self {
+            Self::Http { status, .. } => RunFailureKind::from_http_status(*status),
+            Self::AuthUnavailable(_) => RunFailureKind::Auth,
+            Self::Transport(HttpError::Transport { timeout: true, .. }) => RunFailureKind::Timeout,
+            Self::Transport(HttpError::Interrupted { .. }) => RunFailureKind::Interrupted,
+            Self::Transport(_) | Self::IncompleteStream => RunFailureKind::Transport,
+            Self::StreamError { kind, .. } => match kind.as_str() {
+                "rate_limit_error" => RunFailureKind::RateLimit,
+                "overloaded_error" => RunFailureKind::ServiceUnavailable,
+                "authentication_error" | "permission_error" => RunFailureKind::Auth,
+                "timeout_error" => RunFailureKind::Timeout,
+                "invalid_request_error" => RunFailureKind::RequestRejected,
+                _ => RunFailureKind::Provider,
+            },
+            Self::Json(_) | Self::Protocol(_) => RunFailureKind::Provider,
+        }
+    }
+
     fn retryable(&self) -> bool {
         self.is_transient()
             && !matches!(

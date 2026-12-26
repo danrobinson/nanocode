@@ -24,4 +24,4 @@ pub use data::{
 pub use observed::{MessagePhases, ModelRetries, Retry, Shown, Streaming};
 pub use payload::{EventPayload, exact_json, exact_raw_value};
 pub use text::{AssistantText, AssistantTextUpdate};
-pub use wire::{AGENT_EVENT_PROTOCOL_VERSION, AgentEvent, AgentEventKind};
+pub use wire::{AGENT_EVENT_PROTOCOL_VERSION, AgentEvent, AgentEventKind, RunFailureKind};

@@ -14,6 +14,7 @@ use control::{
     TurnDefaults, begin_shutdown, cancel_queued_turn, handle_idle_command, model_change_locked,
     queued_execution_operation, queued_prompt,
 };
+use nanocode_agent_config::configuration::run_failure_kind;
 use telemetry::{ReasoningSettings, agent_compact_span, agent_turn_span, emit_replayed_terminal};
 
 pub(super) struct AgentDriver {
@@ -2107,6 +2108,12 @@ impl AgentDriver {
                     }
                 }
             };
+            let committed_failure = match &outcome {
+                Err(error) if terminal_failure_committed && execution_operation.is_some() => {
+                    Some(run_failure_kind(error))
+                }
+                _ => None,
+            };
             let outcome = match outcome {
                 Err(NanocodeError::TurnStopped) => Err(NanocodeError::TurnStopped),
                 outcome => {
@@ -2116,12 +2123,17 @@ impl AgentDriver {
                 }
             };
 
-            let terminal = match &outcome {
-                Ok(_) => "completed",
-                Err(NanocodeError::TurnCancelled | NanocodeError::TurnStopped) => "cancelled",
-                Err(_) => "failed",
+            let (terminal, failure_kind) = match (&outcome, committed_failure) {
+                (Ok(_), _) => ("completed", None),
+                (Err(error @ (NanocodeError::TurnCancelled | NanocodeError::TurnStopped)), _) => {
+                    ("cancelled", Some(run_failure_kind(error)))
+                }
+                (Err(NanocodeError::ReplayedExecutionFailed(_)), Some(kind)) => {
+                    ("failed", Some(kind))
+                }
+                (Err(error), _) => ("failed", Some(run_failure_kind(error))),
             };
-            let emitted = model.emit_terminal(terminal);
+            let emitted = model.emit_terminal(terminal, failure_kind);
             let outcome = match outcome {
                 Err(error)
                     if matches!(
