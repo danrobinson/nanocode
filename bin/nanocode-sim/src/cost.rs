@@ -4,6 +4,10 @@ use nanocode_cost_fold::{
     Applied, CommitCost, Cost, CostError, CostEvent, Ledger, Placement, Step, Tokens,
     sim::{self as cost_sim, Mutation as CostRule},
 };
+use nanocode_types_core::events::{
+    AGENT_EVENT_PROTOCOL_VERSION, AgentEvent, AgentEventKind, EventPayload,
+};
+use serde_json::{Value, json};
 
 use crate::rng::{FNV_OFFSET, Rng, fnv};
 
@@ -32,14 +36,16 @@ pub enum CostMutation {
     RetriesCounted,
     RollupSkipsChild,
     OrphanSubagents,
+    ModelCallScopeDropped,
 }
 
 impl CostMutation {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::None,
         Self::RetriesCounted,
         Self::RollupSkipsChild,
         Self::OrphanSubagents,
+        Self::ModelCallScopeDropped,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -54,6 +60,7 @@ impl CostMutation {
             Self::RetriesCounted => "retries_counted",
             Self::RollupSkipsChild => "rollup_skips_child",
             Self::OrphanSubagents => "orphan_subagents",
+            Self::ModelCallScopeDropped => "model_call_scope_dropped",
         }
     }
 
@@ -72,6 +79,7 @@ impl CostMutation {
             Self::RetriesCounted => CostRule::RetriesCounted,
             Self::RollupSkipsChild => CostRule::RollupSkipsChild,
             Self::OrphanSubagents => CostRule::OrphanSubagents,
+            Self::ModelCallScopeDropped => CostRule::ModelCallScopeDropped,
         }
     }
 }
@@ -648,6 +656,121 @@ fn changes(ledger: &mut Ledger, world: &World, rng: &mut Rng) -> Result<u64, Str
     Ok(count)
 }
 
+fn call_event(seq: u64, payload: &Value) -> Result<AgentEvent, String> {
+    Ok(AgentEvent {
+        protocol_version: AGENT_EVENT_PROTOCOL_VERSION,
+        request_id: "session".into(),
+        seq,
+        kind: AgentEventKind::ModelCallCompleted,
+        payload: EventPayload::encode(payload).map_err(|error| error.to_string())?,
+    })
+}
+
+fn model_step(agent: &str, seq: u64, payload: &Value) -> Result<Step, String> {
+    Step::from_model_call(agent, &call_event(seq, payload)?)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "model call did not produce a cost step".to_owned())
+}
+
+fn check_call_inputs(mut payload: Value) -> Result<(), String> {
+    let mut other = call_event(1, &payload)?;
+    other.kind = AgentEventKind::RunCompleted;
+    if Step::from_model_call("agent", &other) != Ok(None) {
+        return Err("turn totals also produced a model step".into());
+    }
+    let overflow = json!({"input_tokens": 5, "input_tokens_details": {"cached_tokens": 6}});
+    for (field, invalid) in [
+        ("turn_id", Value::Null),
+        ("call_index", Value::Null),
+        ("billing", json!({})),
+        ("usage", overflow),
+    ] {
+        let mut bad = payload.clone();
+        bad[field] = invalid;
+        if !matches!(
+            Step::from_model_call("agent", &call_event(1, &bad)?),
+            Err(CostError::Corrupt { .. })
+        ) {
+            return Err(format!("accepted corrupt model call {field}"));
+        }
+    }
+    let Value::Object(fields) = &mut payload else {
+        return Err("model fixture requires an object".into());
+    };
+    fields.remove("billing");
+    if model_step("agent", 1, &payload)?.model_nano_usd.is_some() {
+        return Err("priced a call without billing".into());
+    }
+    for status in ["unpriced", "usage_not_reported"] {
+        if status == "usage_not_reported" {
+            payload["usage"] = Value::Null;
+        }
+        payload["billing"] = json!({"service_tier": "standard", "cost_status": status});
+        if Cost::of(&model_step("agent", 1, &payload)?).unpriced_model_steps != 1 {
+            return Err(format!("priced {status} as zero"));
+        }
+    }
+    Ok(())
+}
+
+fn check_model_calls(seed: u64) -> Result<(), String> {
+    let mut payload = json!({
+        "turn_id": "turn:1", "call_index": 0, "model": "model-a", "response_id": "first",
+        "attempt": 1, "connection_generation": 0, "status": "completed",
+        "duration_ns": 1, "time_to_first_event_ns": 1, "tool_calls": 0,
+        "usage": {
+            "input_tokens": 20, "output_tokens": 7, "total_tokens": 27,
+            "input_tokens_details": {"cached_tokens": 9, "cache_write_tokens": 3},
+            "output_tokens_details": {"reasoning_tokens": 2}
+        },
+        "billing": {
+            "service_tier": "priority", "cost_status": "reported_by_provider",
+            "cost_nano_usd": seed
+        }
+    });
+    let first = model_step("agent", 1, &payload)?;
+    let tokens = Tokens {
+        input: 8,
+        cache_read: 9,
+        cache_write: 3,
+        output: 7,
+        reasoning: 2,
+    };
+    if first.tokens != tokens || first.tokens.total() != 27 || first.model_nano_usd != Some(seed) {
+        return Err(format!("incorrect model step {first:?}"));
+    }
+    payload["response_id"] = json!("replayed");
+    let replay = model_step("agent", 2, &payload)?;
+    payload["outside_turn_usage"] = json!(true);
+    let outside = model_step("agent", 3, &payload)?;
+    let mut ledger = Ledger::new();
+    let agent = CostEvent::Agent {
+        agent: "agent".into(),
+        parent: None,
+        task: None,
+    };
+    apply_all(
+        &mut ledger,
+        &[
+            (agent, Applied::Recorded),
+            (CostEvent::Step(first), Applied::Recorded),
+            (CostEvent::Step(replay), Applied::Duplicate),
+            (CostEvent::Step(outside), Applied::Recorded),
+        ],
+        false,
+    )?;
+    payload["billing"]["cost_nano_usd"] = json!(seed ^ 1);
+    let changed = model_step("agent", 4, &payload)?;
+    if !matches!(
+        ledger.apply(CostEvent::Step(changed)),
+        Err(CostError::StepChanged { .. })
+    ) || ledger.turn("turn:1").steps != 2
+    {
+        return Err("model call conflict changed the ledger".into());
+    }
+    check_call_inputs(payload)
+}
+
 pub struct CostOutcome {
     digest: u64,
     wrong: Option<String>,
@@ -710,6 +833,7 @@ fn run(seed: u64, stats: &mut CostStats) -> Result<u64, String> {
         ));
     }
     stats.changed = changes(&mut live, &world, &mut rng)?;
+    check_model_calls(seed)?;
     Ok(fnv(FNV_OFFSET, live_readers.as_bytes()))
 }
 

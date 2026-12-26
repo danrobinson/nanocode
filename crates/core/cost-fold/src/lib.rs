@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nanocode_agent_types::usage::TurnUsage;
+use nanocode_types_core::{
+    events::{AgentEvent, AgentEventKind, ModelCallCompleted},
+    responses::Usage,
+};
 use serde::{Deserialize, Serialize};
 
 pub mod sim;
@@ -26,6 +30,33 @@ impl Tokens {
             output: usage.output_tokens(),
             reasoning: usage.reasoning_output_tokens(),
         }
+    }
+
+    fn from_call(usage: Usage) -> Result<Self, CostError> {
+        let details = usage.input_tokens_details.unwrap_or_default();
+        let input = usage
+            .input_tokens
+            .checked_sub(details.cached_tokens)
+            .and_then(|tokens| tokens.checked_sub(details.cache_write_tokens))
+            .ok_or_else(|| CostError::Corrupt {
+                detail: "cache reads and writes exceed model input tokens".into(),
+            })?;
+        let reasoning = usage
+            .output_tokens_details
+            .unwrap_or_default()
+            .reasoning_tokens;
+        if reasoning > usage.output_tokens {
+            return Err(CostError::Corrupt {
+                detail: "reasoning tokens exceed model output tokens".into(),
+            });
+        }
+        Ok(Self {
+            input,
+            cache_read: details.cached_tokens,
+            cache_write: details.cache_write_tokens,
+            output: usage.output_tokens,
+            reasoning,
+        })
     }
 
     #[must_use]
@@ -82,6 +113,48 @@ impl Step {
             model_nano_usd: usage.estimated_cost().map(|cost| cost.amount().nano_usd()),
             placement: None,
         }
+    }
+
+    pub fn from_model_call(agent: &str, event: &AgentEvent) -> Result<Option<Self>, CostError> {
+        #[derive(Deserialize)]
+        struct ScopedCall {
+            turn_id: String,
+            #[serde(default)]
+            outside_turn_usage: bool,
+            #[serde(flatten)]
+            call: ModelCallCompleted,
+        }
+
+        if event.kind != AgentEventKind::ModelCallCompleted {
+            return Ok(None);
+        }
+        let ScopedCall {
+            turn_id,
+            outside_turn_usage,
+            call,
+        } = event.decode_payload()?;
+        if agent.trim().is_empty() || turn_id.trim().is_empty() || call.model.trim().is_empty() {
+            return Err(CostError::Corrupt {
+                detail: "a model call requires an agent, turn_id and model".into(),
+            });
+        }
+        let billing = event.model_call_billing()?;
+        let outside = outside_turn_usage && !mutated(Mutation::ModelCallScopeDropped);
+        let key = format!(
+            "model.call:{}:{agent}:{}:{turn_id}:{outside}:{}",
+            agent.len(),
+            turn_id.len(),
+            call.call_index,
+        );
+        Ok(Some(Self {
+            key,
+            agent: agent.to_owned(),
+            turn: turn_id,
+            model: call.model,
+            tokens: Tokens::from_call(call.usage.unwrap_or_default())?,
+            model_nano_usd: billing.and_then(|billing| billing.cost.nano_usd()),
+            placement: None,
+        }))
     }
 
     #[must_use]
@@ -181,6 +254,14 @@ pub enum CostError {
     CommitChanged { sha: String },
 }
 
+impl From<serde_json::Error> for CostError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Corrupt {
+            detail: error.to_string(),
+        }
+    }
+}
+
 impl std::fmt::Display for CostError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -245,10 +326,7 @@ impl Ledger {
     }
 
     pub fn apply_json(&mut self, body: &str) -> Result<Applied, CostError> {
-        let event = serde_json::from_str(body).map_err(|error| CostError::Corrupt {
-            detail: error.to_string(),
-        })?;
-        self.apply(event)
+        self.apply(serde_json::from_str(body)?)
     }
 
     pub fn apply(&mut self, event: CostEvent) -> Result<Applied, CostError> {

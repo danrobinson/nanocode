@@ -61,3 +61,19 @@ Older producers can omit the field. Keep `run.error` notices separate from termi
 These categories describe the final error. No category guarantees a safe retry. Check the
 durable record before repeating any operation with possible side effects. A replay that
 preserves only an error message reports `unknown`.
+
+## Cost ledger
+
+Register the agent before recording its calls. `Step::from_model_call` in `nanocode-cost-fold`
+converts a completion to a keyed step. It returns `Ok(None)` for other event types.
+It requires a nonempty agent, turn ID and model, plus a call index.
+
+```rust
+if let Some(step) = Step::from_model_call(agent, &event)? {
+    ledger.apply(CostEvent::Step(step))?;
+}
+```
+
+Use a distinct agent key per session. Repeated steps return `Applied::Duplicate`.
+The ledger rejects conflicting values under one key. Missing prices contribute an unpriced
+step. The ledger counts cached input once. Reconcile terminal totals separately.

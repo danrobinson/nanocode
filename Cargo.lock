@@ -731,6 +731,7 @@ name = "nanocode-cost-fold"
 version = "1.0.0"
 dependencies = [
  "nanocode-agent-types",
+ "nanocode-types-core",
  "serde",
  "serde_json",
 ]

@@ -13,6 +13,7 @@ description = "Cost attribution as a pure fold: model tokens and dollars plus Ha
 
 [dependencies]
 nanocode-agent-types.workspace = true
+nanocode-types-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
