@@ -491,6 +491,7 @@ default_table='
 1 canary_antigravity_composite_miss_returns_unsent canary:8 --scenario antigravity_durable --mutation antigravity_composite_miss_returns_unsent
 1 canary_antigravity_composite_refusal_returns_unknown canary:8 --scenario antigravity_durable --mutation antigravity_composite_refusal_returns_unknown
 1 canary_antigravity_model_call_span_missing canary:8 --scenario antigravity_durable --mutation antigravity_model_call_span_missing
+1 canary_antigravity_model_call_context_window_missing canary:8 --scenario antigravity_durable --mutation antigravity_model_call_context_window_missing
 1 canary_antigravity_first_event_latency_missing canary:8 --scenario antigravity_durable --mutation antigravity_first_event_latency_missing
 1 canary_antigravity_subscription_cas_deadlocks canary:8 --scenario antigravity_durable --mutation antigravity_subscription_cas_deadlocks
 1 canary_antigravity_subscription_transient_latched canary:8 --scenario antigravity_durable --mutation antigravity_subscription_transient_latched

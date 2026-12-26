@@ -20,7 +20,7 @@ use nanocode_durability::{BeginStep, EncodedPayload, OwnerWrite, StepRecovery, a
 use nanocode_http::layer::origin::Origin;
 use nanocode_tool_host::ToolContext;
 use nanocode_trace::{Instrument as _, Span, field::Empty, info_span};
-use nanocode_types::events::{ModelCallBilling, ModelCallCost};
+use nanocode_types::events::{ModelCallBilling, ModelCallContextWindow, ModelCallCost};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -664,17 +664,20 @@ impl Inner {
         let facts = request.facts();
         let effort_label = effort(&profile);
         let input_item_count = contents.len() + usize::from(extra.is_some());
-        emit(
-            events,
-            AgentEventKind::ModelCallStarted,
-            json!({
-                "call_index": call,
-                "model_call_index": call,
-                "model": profile.model,
-                "reasoning_mode": "standard",
-                "effort": effort_label,
-            }),
-        );
+        let mut started = json!({
+            "call_index": call,
+            "model_call_index": call,
+            "model": profile.model,
+            "reasoning_mode": "standard",
+            "effort": effort_label,
+        });
+        if !crate::sim::mutated(crate::sim::Mutation::ModelCallContextWindowMissing) {
+            started["context_window"] = json!(ModelCallContextWindow {
+                tokens: profile.context_window,
+                auto_compact_token_limit: Some(self.compaction_limit()),
+            });
+        }
+        emit(events, AgentEventKind::ModelCallStarted, started);
         let span = if crate::sim::mutated(crate::sim::Mutation::ModelCallSpanMissing) {
             Span::none()
         } else {

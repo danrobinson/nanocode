@@ -346,6 +346,32 @@ async fn run_failed_call(media: &Media, delay_ms: u64) -> Result<(), String> {
     Ok(())
 }
 
+fn check_context_windows(events: &[AgentEvent]) -> Result<(), String> {
+    let profile = nanocode_backend_antigravity::Profile::for_model(MODEL);
+    let window = nanocode_agent_core::events::ModelCallContextWindow {
+        tokens: profile.context_window,
+        auto_compact_token_limit: Some(profile.compaction_limit),
+    };
+    if window.tokens <= profile.compaction_limit {
+        return Err(format!(
+            "{MODEL} must compact below its context window to tell the two apart: {window:?}"
+        ));
+    }
+    for event in events {
+        let actual = event
+            .model_call_context_window()
+            .map_err(|error| format!("decode call context window: {error}"))?;
+        let started = event.kind == AgentEventKind::ModelCallStarted;
+        if actual != started.then_some(window) {
+            return Err(format!(
+                "antigravity_model_call_context_window_missing: {:?} reported {actual:?}, window {window:?}",
+                event.kind
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_live_spans(
     events: &[AgentEvent],
     spans: &[RecordedSpan],
@@ -552,6 +578,9 @@ pub(super) fn simulate(seed: u64) -> (u64, Vec<String>) {
         (Ended::Finished, Some(Ok(events))) => {
             calls += 2;
             if let Err(error) = check_live_spans(&events, &spans, first_ms, second_ms) {
+                wrong.push(error);
+            }
+            if let Err(error) = check_context_windows(&events) {
                 wrong.push(error);
             }
         }
