@@ -47,6 +47,43 @@ pub(crate) fn may_list_models(clients: &ModelClients) -> bool {
                 })))
 }
 
+pub(crate) fn subscriptions(
+    clients: ModelClients,
+    gateway: bool,
+    home: &std::path::Path,
+) -> Result<ModelClients, String> {
+    if !home.is_absolute() || !home.is_dir() {
+        return Err("--auth-home must be an existing absolute directory".to_owned());
+    }
+    if gateway || clients.supplies_openai() || clients.supplies_claude() {
+        return Err("--auth-home cannot be combined with a gateway or supplied client".to_owned());
+    }
+    if let Some(name) = [
+        BASE_URL,
+        ANTHROPIC_BASE_URL,
+        MODELS_URL,
+        "OPENAI_BASE_URL",
+        "CODEX_AUTHAPI_BASE_URL",
+        "ANTHROPIC_BASE_URL",
+    ]
+    .into_iter()
+    .chain(OPENAI_CREDENTIALS)
+    .chain(ANTHROPIC_CREDENTIALS.map(|(name, _)| name))
+    .find(|name| env(name).is_some())
+    {
+        return Err(format!(
+            "unset {name} to use --auth-home for subscription logins"
+        ));
+    }
+    let directory = home
+        .canonicalize()
+        .map_err(|error| format!("--auth-home: {error}"))?;
+    let auth = nanocode::codex::OpenAiAuth::chatgpt_in(directory.clone());
+    Ok(clients
+        .openai(move || nanocode::OpenAi::builder(auth.clone()))
+        .claude(move || nanocode::claude::ClaudeClient::subscription_in(directory.clone())))
+}
+
 pub fn apply(clients: ModelClients, gateway: bool) -> Result<ModelClients, String> {
     let mut clients = anthropic(clients)?;
     let (endpoint, key) = openai(&clients, gateway)?;

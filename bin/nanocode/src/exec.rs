@@ -69,10 +69,11 @@ fn run(
         });
         let host = prepared.host;
         let escalation = match (&args.escalate_model, args.escalate_after) {
-            (Some(name), Some(after)) => Some((
-                escalation_model(&host, name, prepared.route, &prepared.model).await?,
-                after,
-            )),
+            (Some(name), Some(after)) => {
+                let model = escalation_model(&host, name, prepared.route, &prepared.model).await?;
+                args.check_auth_model(prepared.route, &model)?;
+                Some((model, after))
+            }
             _ => None,
         };
         let resume = match (&args.resume, args.continue_last) {
@@ -105,6 +106,10 @@ fn run(
                 )
                 .boxed()
                 .await?;
+                if let Err(error) = args.check_auth_model(ready.route, &ready.model) {
+                    drop(ready.agent.shutdown().await);
+                    return Err(error);
+                }
                 let (asked, runs) = (
                     prepared.route.label(&prepared.model),
                     ready.route.label(&ready.model),
