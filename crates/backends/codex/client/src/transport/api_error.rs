@@ -2,6 +2,7 @@ use super::{RetryAfter, RetryReceipt};
 use std::collections::HashMap;
 
 use nanocode_http::layer::retry;
+use nanocode_types::events::RunFailureKind;
 use serde::Deserialize;
 
 pub(super) fn retryable_api_error(event: &str) -> Option<(&'static str, Option<RetryAfter>)> {
@@ -97,6 +98,33 @@ pub(super) fn api_error_code_message(event: &str) -> Option<(String, String)> {
         .or(event.detail.as_deref())?
         .to_owned();
     Some((code, message))
+}
+
+pub(super) fn failure_kind(event: &str) -> RunFailureKind {
+    let Ok(event) = serde_json::from_str::<ApiErrorEnvelope>(event) else {
+        return RunFailureKind::Provider;
+    };
+    match event.code().or_else(|| event.error()?.kind.as_deref()) {
+        Some(
+            "rate_limit_exceeded"
+            | "turn_rate_limit_exceeded"
+            | "usage_limit_reached"
+            | "insufficient_quota",
+        ) => RunFailureKind::RateLimit,
+        Some(
+            "server_is_overloaded"
+            | "slow_down"
+            | "policy_capacity_unavailable"
+            | "server_error"
+            | "websocket_connection_limit_reached",
+        ) => RunFailureKind::ServiceUnavailable,
+        Some("context_length_exceeded") => RunFailureKind::ContextWindowExceeded,
+        Some("invalid_api_key" | "authentication_error") => RunFailureKind::Auth,
+        Some("invalid_request_error") => RunFailureKind::RequestRejected,
+        _ => event
+            .status
+            .map_or(RunFailureKind::Provider, RunFailureKind::from_http_status),
+    }
 }
 
 pub(super) fn api_error_status(event: &str) -> Option<u16> {

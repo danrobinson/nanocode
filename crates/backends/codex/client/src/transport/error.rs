@@ -1,6 +1,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use nanocode_http::layer::retry;
+use nanocode_types::events::RunFailureKind;
 
 use super::RetryAfter;
 
@@ -396,6 +397,32 @@ impl ResponsesError {
             class,
             server_delay,
         })
+    }
+
+    pub(crate) fn failure_kind(&self) -> RunFailureKind {
+        match self {
+            Self::Authorization { .. } | Self::InvalidAuthorization { .. } => RunFailureKind::Auth,
+            Self::HandshakeRejected { status, .. } | Self::HttpRejected { status, .. } => {
+                RunFailureKind::from_http_status(*status)
+            }
+            Self::ContextWindowExceeded { .. } => RunFailureKind::ContextWindowExceeded,
+            Self::InvalidImageRequest { .. } | Self::InvalidToolSchema { .. } => {
+                RunFailureKind::RequestRejected
+            }
+            Self::HandshakeTimeout { .. }
+            | Self::SendTimeout { .. }
+            | Self::ReceiveTimeout { .. }
+            | Self::HttpRequest { timeout: true, .. } => RunFailureKind::Timeout,
+            Self::Send { .. }
+            | Self::Receive { .. }
+            | Self::Handshake { .. }
+            | Self::Closed { .. }
+            | Self::UnexpectedEnd
+            | Self::HttpRequest { .. } => RunFailureKind::Transport,
+            Self::Interrupted { .. } => RunFailureKind::Interrupted,
+            Self::Api { event, .. } => super::api_error::failure_kind(event),
+            _ => RunFailureKind::Provider,
+        }
     }
 
     pub(crate) fn is_stall(&self) -> bool {
