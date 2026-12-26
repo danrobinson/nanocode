@@ -34,3 +34,12 @@ Treat call sums as provisional. A priced `run.completed` or `run.failed` replace
 with `estimated_cost.usd`, an exact decimal string. Warmups can contribute to that total.
 Keep charges outside the turn separate. An absent terminal price leaves the provisional sum
 unsettled.
+
+## Context limits
+
+Codex and Claude report `payload.context_window` on `model.call.started`.
+`AgentEvent::model_call_context_window()` returns the configured capacity in `tokens` and the
+optional `auto_compact_token_limit`. A compaction threshold can be lower than the capacity.
+
+Read `usage.input_tokens` on the matching completion for the size of that call's input.
+This includes cached tokens. After compaction, use the latest sample instead of a running sum.
