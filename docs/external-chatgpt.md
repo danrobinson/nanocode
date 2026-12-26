@@ -9,7 +9,8 @@ routing precedence as a subscription. Keep API-key workloads in a separate home.
 The host renews the access token and atomically replaces the file. On expiry or
 a 401, Nanocode rereads the same file. A replacement must carry a different
 access token for the same account in the same mode. Otherwise the request fails.
-Nanocode performs no OAuth exchange or credential writes in this mode.
+Recovery never exchanges tokens or writes credentials. Explicit login and logout
+can still change the file. Opaque access tokens rely on a 401 for expiry detection.
 
 Ordinary ChatGPT logins still require a refresh token. A missing field alone
 does not select host-managed credentials.
