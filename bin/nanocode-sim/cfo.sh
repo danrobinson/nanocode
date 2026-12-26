@@ -1017,6 +1017,7 @@ default_table='
 4 prompt_cache pass --scenario prompt_cache
 2 prompt_cache_codex_input_files pass --scenario prompt_cache --codex-input-files
 1 prompt_cache_twice pass --scenario prompt_cache --twice
+1 canary_prompt_cache_model_call_context_window_dropped canary:8 --scenario prompt_cache --mutation model_call_context_window_dropped
 1 canary_prompt_cache_gates_compaction_context_notice_dropped canary:8 --scenario prompt_cache --mutation gates_compaction_context_notice_dropped
 1 canary_prompt_cache_gatelog_reply_cancel_loses_thinking canary:8 --scenario prompt_cache --mutation gatelog_reply_cancel_loses_thinking
 1 canary_prompt_cache_tool_host_nested_tools_unsorted canary:8 --scenario prompt_cache --mutation tool_host_nested_tools_unsorted
@@ -1064,6 +1065,7 @@ default_table='
 1 canary_prompt_cache_codex_file_estimated_by_length canary:8 --scenario prompt_cache --mutation codex_file_estimated_by_length
 1 canary_prompt_cache_codex_retained_file_uncharged canary:8 --scenario prompt_cache --mutation codex_retained_file_uncharged
 1 canary_prompt_cache_codex_nested_pdf_hidden canary:8 --scenario prompt_cache --mutation codex_nested_pdf_hidden
+1 canary_prompt_cache_codex_reported_model_dropped canary:8 --scenario prompt_cache --mutation codex_reported_model_dropped
 1 canary_prompt_cache_codex_compaction_usage_dropped canary:8 --scenario prompt_cache --mutation codex_compaction_usage_dropped
 1 canary_prompt_cache_agy_resume_rebuilds_prefix canary:8 --scenario prompt_cache --mutation agy_resume_rebuilds_prefix
 1 canary_prompt_cache_agy_fork_prefix_diverges canary:8 --scenario prompt_cache --mutation agy_fork_prefix_diverges
