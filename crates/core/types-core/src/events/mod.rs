@@ -1,6 +1,7 @@
 mod error;
 pub use error::EventError;
 
+mod billing;
 mod data;
 mod failure;
 mod observed;
@@ -8,6 +9,7 @@ mod payload;
 mod text;
 mod wire;
 
+pub use billing::{ModelCallBilling, ModelCallCost};
 #[doc(inline)]
 pub use data::OpenAiEvent;
 #[doc(inline)]
