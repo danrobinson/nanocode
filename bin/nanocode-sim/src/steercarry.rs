@@ -2500,8 +2500,14 @@ pub fn judge(
     })
 }
 
-pub fn replay(seed: u64, mutation: CarryMutation) -> String {
+pub fn replay(seed: u64, mutation: CarryMutation, gatelog: bool) -> String {
     let mut command = format!("nanocode-sim --scenario steer_carry --seed {seed}");
+    if gatelog {
+        command.push_str(" --policy gatelog");
+    }
+    if nanocode_gatelog::formats::codex_turns_written() {
+        command.push_str(" --codex-turns");
+    }
     if mutation != CarryMutation::None {
         command.push_str(" --mutation ");
         command.push_str(mutation.name());

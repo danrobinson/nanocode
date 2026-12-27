@@ -295,10 +295,8 @@ struct Args {
     log_query: LogQueryMutation,
     long_thread: LongThreadMutation,
     request_close: RequestCloseMutation,
-    steer_carry_gatelog: bool,
-
+    explicit_gatelog: bool,
     host_interrupt: HostInterruptMutation,
-    host_interrupt_gatelog: bool,
     tasks: TasksMutation,
     board: BoardMutation,
     controlplane: ControlplaneMutation,
@@ -523,10 +521,9 @@ fn parse_args(args: &[String]) -> Option<Args> {
     let mut log_query = LogQueryMutation::None;
     let mut long_thread = LongThreadMutation::None;
     let mut request_close = RequestCloseMutation::None;
-    let steer_carry_gatelog = false;
+    let mut explicit_gatelog = false;
 
     let mut host_interrupt = HostInterruptMutation::None;
-    let mut host_interrupt_gatelog = false;
     let mut tasks = TasksMutation::None;
     let mut board = BoardMutation::None;
     let mut controlplane = ControlplaneMutation::None;
@@ -627,12 +624,8 @@ fn parse_args(args: &[String]) -> Option<Args> {
             "--children" => whole.children = ChildMode::parse(rest.next()?)?,
             "--child-cancel-unsent-once" => whole.child_cancel_unsent_once = true,
             "--policy" => {
-                let name = rest.next()?;
-                if scenario == Scenario::HostInterrupt && name == "gatelog" {
-                    host_interrupt_gatelog = true;
-                } else {
-                    turns.policy = PolicyKind::parse(name)?;
-                }
+                turns.policy = PolicyKind::parse(rest.next()?)?;
+                explicit_gatelog = turns.policy == PolicyKind::Gatelog;
             }
             "--row-limit" => turns.row_limit = Some(rest.next()?.parse().ok()?),
             "--reopen-row-limit" => turns.reopen_row_limit = Some(rest.next()?.parse().ok()?),
@@ -884,9 +877,8 @@ fn parse_args(args: &[String]) -> Option<Args> {
         log_query,
         long_thread,
         request_close,
-        steer_carry_gatelog,
+        explicit_gatelog,
         host_interrupt,
-        host_interrupt_gatelog,
         tasks,
         board,
         controlplane,
@@ -992,7 +984,7 @@ fn scenario_replay(seed: u64, args: &Args) -> String {
         return hostinterrupt::replay(seed, args.host_interrupt);
     }
     if args.scenario == Scenario::SteerCarry {
-        return steercarry::replay(seed, args.steer_carry);
+        return steercarry::replay(seed, args.steer_carry, args.explicit_gatelog);
     }
     if args.scenario == Scenario::AntigravityDurable {
         return antigravitydurable::replay(seed, args.antigravity_durable);
@@ -1781,7 +1773,7 @@ fn judge_one(seed: u64, args: &Args, totals: &mut Totals, caught: &mut Caught) -
             args.twice,
             args.options.verbose,
             &mut totals.host_interrupt_totals,
-            args.host_interrupt_gatelog,
+            args.explicit_gatelog,
         ),
         Scenario::SteerCarry => steercarry::judge(
             seed,
@@ -1789,7 +1781,7 @@ fn judge_one(seed: u64, args: &Args, totals: &mut Totals, caught: &mut Caught) -
             args.twice,
             args.options.verbose,
             &mut totals.steer_carry_totals,
-            args.steer_carry_gatelog,
+            args.explicit_gatelog,
         ),
         Scenario::AntigravityDurable => antigravitydurable::judge(
             seed,
