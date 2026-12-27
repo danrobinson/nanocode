@@ -631,6 +631,7 @@ struct Wire {
     long: AtomicBool,
     image: AtomicBool,
     unkeyed: AtomicU64,
+    dispatches: AtomicU64,
 }
 
 impl Wire {
@@ -663,6 +664,7 @@ impl nanocode::FunctionHandler for Hold {
         _input: Value,
         context: nanocode::tools::ToolContext<'a>,
     ) -> nanocode::HostFuture<'a, Result<Value, String>> {
+        self.0.dispatches.fetch_add(1, Ordering::AcqRel);
         if context.effect_key().is_none() {
             self.0.unkeyed.fetch_add(1, Ordering::AcqRel);
         }
@@ -2039,6 +2041,24 @@ fn simulate_case(seed: u64, case: &Case, mutation: CarryMutation) -> (Run, u64) 
         return (run, calls);
     }
     if case.store.facts_only() {
+        if case.backend == Backend::Claude && case.first == First::Read {
+            let expected = 1 + u64::from(case.crash == Crash::WhileHolding);
+            let dispatched = wire.dispatches.load(Ordering::Acquire);
+            if dispatched != expected {
+                run.wrong.push(format!(
+                    "Claude dispatched {TOOL} {dispatched} times for {expected} calls"
+                ));
+            }
+            if wire.bodies.read(|bodies| {
+                bodies
+                    .iter()
+                    .any(|(body, _)| body.contains(FACTS_TURN) && body.contains(STEER_MARK))
+            }) {
+                run.wrong.push(
+                    "Claude carried a read steer into a new turn after compaction".to_owned(),
+                );
+            }
+        }
         let ends = case.backend.ends_prompt();
         let marks = [
             STEER_MARK.to_owned(),
@@ -2405,7 +2425,10 @@ fn simulate(seed: u64, mutation: CarryMutation, gatelog: bool) -> Outcome {
         Err(error) => wrong.push(error),
     }
     stats.cases += 1;
-    if mutation == CarryMutation::ClaudeFoldedDateRefreshed {
+    if matches!(
+        mutation,
+        CarryMutation::ClaudeFoldedDateRefreshed | CarryMutation::ClaudeFactsRedispatches
+    ) {
         nanocode::claude::sim::mutate(mutation.claude());
     }
     let gatetools = crate::gatetools::check(seed);
