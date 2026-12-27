@@ -133,7 +133,7 @@ pub enum CarryMutation {
 }
 
 impl CarryMutation {
-    const ALL: [Self; 65] = [
+    const ALL: &[Self] = &[
         Self::None,
         Self::CarryAsText,
         Self::IgnoresEarlierRead,
@@ -203,7 +203,8 @@ impl CarryMutation {
 
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|mutation| mutation.name() == name)
     }
 
