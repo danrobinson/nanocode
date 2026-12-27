@@ -406,7 +406,8 @@ fn chatgpt_accounts(
 fn load_chatgpt_home(home: Option<std::path::PathBuf>) -> Result<OpenAiAuth, OpenAiAuthError> {
     let unavailable =
         |error: &dyn fmt::Display| OpenAiAuthError::Unavailable(Arc::from(error.to_string()));
-    let explicit = home.is_some();
+    let explicit =
+        home.is_some() && !crate::sim::mutated(crate::sim::Mutation::ExplicitLoginSymlinkFollowed);
     let (home, hint) = match home {
         Some(home) => (home, "check the selected ChatGPT credentials directory"),
         None => (

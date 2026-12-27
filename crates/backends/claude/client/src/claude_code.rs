@@ -128,26 +128,30 @@ impl Login {
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
-        if explicit.is_some()
-            && nanocode_executor::fs::symlink_metadata(&path)
-                .await
-                .is_ok_and(|meta| meta.is_symlink())
-        {
-            return Err(unavailable(
-                "use the directory containing the original Claude Code login file",
-            ));
-        }
-        let bytes = nanocode_executor::fs::read(&path).await.map_err(|error| {
-            let file = format!("{}: {error}", path.display());
-            unavailable(&match keychain {
-                Some(keychain) => format!(
-                    "no Claude Code login found ({keychain}; {file}); run `claude` to log in"
-                ),
-                None if explicit.is_some() => format!("cannot read Claude Code login ({file})"),
-                None => format!("no Claude Code login found ({file}); run `claude` to log in"),
-            })
-        })?;
-        Self::parse(Store::File(path), &bytes, directory)
+        let selected = explicit.is_some();
+        nanocode_platform::spawn_blocking(move || {
+            if selected
+                && !crate::sim::mutated(crate::sim::Mutation::ClaudeCodeLoginSymlinkFollowed)
+                && path.is_symlink()
+            {
+                return Err(unavailable(
+                    "use the directory containing the original Claude Code login file",
+                ));
+            }
+            let bytes = std::fs::read(&path).map_err(|error| {
+                let file = format!("{}: {error}", path.display());
+                unavailable(&match keychain {
+                    Some(keychain) => format!(
+                        "no Claude Code login found ({keychain}; {file}); run `claude` to log in"
+                    ),
+                    None if selected => format!("cannot read Claude Code login ({file})"),
+                    None => format!("no Claude Code login found ({file}); run `claude` to log in"),
+                })
+            })?;
+            Self::parse(Store::File(path), &bytes, directory)
+        })
+        .await
+        .map_err(|error| unavailable(&format!("Claude Code login read task failed: {error}")))?
     }
 
     fn parse(
