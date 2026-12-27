@@ -1314,7 +1314,28 @@ fn drop_spawned() {
 
 const JOURNAL_LOST_PPM_MAX: u64 = 1_000_000;
 
+fn initialize_cell_randomness() {
+    use nanocode_code_mode_engine::{CellTools, EmbeddedHost, Interrupt};
+
+    static INITIALIZE: std::sync::Once = std::sync::Once::new();
+    INITIALIZE.call_once(|| {
+        crate::host::entered(0, &Clock::new(), || {
+            EmbeddedHost::spawn()?.start_cell(
+                1,
+                "",
+                std::collections::HashMap::new(),
+                Arc::new(CellTools::encode(&[])?),
+                None,
+                None,
+                Interrupt::new(),
+            )
+        })
+        .expect("the embedded engine can start an empty cell");
+    });
+}
+
 pub fn simulate(seed: u64, options: WholeOptions) -> WholeOutcome {
+    initialize_cell_randomness();
     if options.mutation == WireMutation::CloseByPrompt {
         nanocode_gates::sim::mutate(nanocode_gates::sim::Mutation::CloseByPrompt);
     }
