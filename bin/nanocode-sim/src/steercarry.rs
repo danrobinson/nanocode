@@ -1163,11 +1163,18 @@ async fn lifecycle(case: &Case, wire: &Arc<Wire>, media: &Media) -> Result<(), S
         store,
         None,
         false,
-        false,
+        case.store == Store::StoredCodex,
         None,
         Some(Arc::clone(&facts)),
     )?;
-    let agent = open(&runtime, case.backend, true, false, None).await?;
+    let agent = open(
+        &runtime,
+        case.backend,
+        true,
+        case.store == Store::StoredCodex,
+        None,
+    )
+    .await?;
     wire.plan(&[false]);
     match agent
         .route_prompt_request(PromptRequest::new("OTHERTURN routed").request_id(ROUTED_REQUEST))
@@ -1394,14 +1401,12 @@ enum Store {
     Kv,
     PrunedKv,
     FactsGated,
+    StoredCodex,
 }
 
 impl Store {
     const fn facts_only(self) -> bool {
-        matches!(
-            self,
-            Self::FactsGated
-        )
+        matches!(self, Self::FactsGated | Self::StoredCodex)
     }
 
     const fn compacts(self) -> bool {
@@ -1592,12 +1597,13 @@ struct Media {
 }
 
 impl Media {
-    fn extract(&self) -> Arc<dyn nanocode_gates::Extract> {
+    fn extract(&self, store: Store) -> Arc<dyn nanocode_gates::Extract> {
         let tools = vec!["exec".to_owned(), "wait".to_owned()];
         match self.backend {
             Backend::Claude => Arc::new(nanocode::claude::durability::ClaudeExtract::new(tools)),
             Backend::Codex => Arc::new(nanocode_backend_codex::durability::CodexExtract::new(
-                false, tools,
+                store == Store::StoredCodex,
+                tools,
             )),
             Backend::Gemini => {
                 Arc::new(nanocode_backend_antigravity::AntigravityExtract::new(tools))
@@ -1609,7 +1615,7 @@ impl Media {
         let opened = self.open(store).await?;
         if let Some(facts) = &opened.2 {
             facts
-                .bind(SESSION, &self.extract())
+                .bind(SESSION, &self.extract(store))
                 .map_err(|error| format!("bind the session's extractor: {error}"))?;
         }
         Ok(opened)
@@ -1617,7 +1623,7 @@ impl Media {
 
     async fn open(&self, store: Store) -> Result<Opened, String> {
         match store {
-            Store::FactsGated => {
+            Store::FactsGated | Store::StoredCodex => {
                 let facts = Arc::new(nanocode_gates::GateFacts::new(nanocode_gates::GateConfig {
                     store: Arc::clone(&self.gates) as nanocode_gates::SharedGates,
                     policy: nanocode_gates::Policy {
@@ -1672,6 +1678,40 @@ struct Seen {
     explicit_from: Atom<Option<usize>>,
 }
 
+async fn check_codex_result(facts: &nanocode_gates::GateFacts, stored: bool) -> Result<(), String> {
+    use nanocode_backend_codex::client::{FunctionOutputBody, session::truncated_output};
+    use nanocode_durability_core::{Fact, FactLog, Value as FactValue};
+
+    let original = FunctionOutputBody::Text(LONG_RESULT.repeat(LONG_RESULT_REPEATS).into());
+    let model = codex_model(stored);
+    let budget = model.tool_output_token_budget();
+    let limit = if model.truncates_tool_output_by_bytes() {
+        nanocode_backend_codex::client::session::with_serialization_allowance(budget)
+    } else {
+        nanocode_backend_codex::client::session::TOOL_OUTPUT_TOKEN_LIMIT
+    };
+    let Some(FunctionOutputBody::Text(expected)) = truncated_output(&original, limit) else {
+        return Err("the held Codex tool result did not exceed the token budget".to_owned());
+    };
+    let replay = facts
+        .log(SESSION)
+        .replay()
+        .await
+        .map_err(|e| e.to_string())?;
+    let raw = replay.facts.iter().find_map(|(_, fact)| match fact {
+        Fact::EffectResult(result) => Some(&result.output),
+        _ => None,
+    });
+    let Some(FactValue::Inline(raw)) = raw else {
+        return Err("missing inline Codex tool result".to_owned());
+    };
+    let value: Value = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
+    if value["output"].as_str() != Some(expected.as_ref()) {
+        return Err("the Codex gate log did not store the truncated tool result".to_owned());
+    }
+    Ok(())
+}
+
 async fn epoch_work(
     case: &Case,
     mutation: CarryMutation,
@@ -1689,9 +1729,9 @@ async fn epoch_work(
         store.clone(),
         gate,
         !case.store.facts_only(),
-        false,
+        case.store == Store::StoredCodex,
         None,
-        gated.clone(),
+        gated.clone().filter(|_| mutation != CarryMutation::GateDropped),
     )?;
     let at = *seen.stage.get();
     let facts = case.store.facts_only();
@@ -1708,7 +1748,7 @@ async fn epoch_work(
         &runtime,
         case.backend,
         at == Stage::Fresh || case.store.facts_only(),
-        false,
+        case.store == Store::StoredCodex,
         reopened.then_some(OPEN_THINKING),
     )
     .await?;
@@ -1723,7 +1763,7 @@ async fn epoch_work(
             }
             None => 0,
         };
-        if gated.is_some() && held > 0 {
+        if case.store.compacts() && held > 0 {
             return Err(format!(
                 "a reopened compacted gate log's live context still holds the steer {held} times"
             ));
@@ -1745,6 +1785,9 @@ async fn epoch_work(
     if at == Stage::Fresh {
         first_turn(&agent, wire, case.first).await?;
         if let Some(facts) = &gated {
+            if case.backend == Backend::Codex && case.first == First::Read {
+                check_codex_result(facts, case.store == Store::StoredCodex).await?;
+            }
             seen.written
                 .set(steer_inputs(&nanocode_gates::GateStateStore::new(Arc::clone(facts))).await?);
         }
@@ -1754,7 +1797,7 @@ async fn epoch_work(
             return Ok(());
         }
     }
-    if false && *seen.stage.get() == Stage::BetweenTurns {
+    if case.store == Store::StoredCodex && *seen.stage.get() == Stage::BetweenTurns {
         wire.plan(&[false]);
         agent
             .side_question(SIDE_QUESTION)
@@ -1863,7 +1906,8 @@ fn simulate_case(seed: u64, case: &Case, mutation: CarryMutation) -> (Run, u64) 
         refused: Atom::new(None),
         explicit_from: Atom::new(None),
     };
-    let explicit = false
+    let explicit = case.store == Store::FactsGated
+        && case.crash == Crash::BetweenTurns
         && matches!(case.backend, Backend::Codex | Backend::Gemini)
         && seed % 2 == 1;
     let mut run = Run::default();
@@ -1900,13 +1944,13 @@ fn simulate_case(seed: u64, case: &Case, mutation: CarryMutation) -> (Run, u64) 
         return (run, calls);
     }
     let unkeyed = wire.unkeyed.load(Ordering::Acquire);
-    if case.store == Store::FactsGated && unkeyed > 0 {
+    if case.store.facts_only() && unkeyed > 0 {
         run.wrong.push(format!(
             "the held tool ran {unkeyed} times without the gate log's effect key"
         ));
         return (run, calls);
     }
-    if case.store == Store::FactsGated {
+    if case.store.facts_only() {
         let checked = epoch(seed, &clock, &format!("{label} gated turns"), async {
             let (_, _, gated) = media.checked(case.store).await?;
             let facts = gated.ok_or("a gated store opened without its gate facts")?;
@@ -1954,10 +1998,7 @@ fn simulate_case(seed: u64, case: &Case, mutation: CarryMutation) -> (Run, u64) 
             }
         }
     }
-    if case.store.facts_only()
-        && (matches!(case.backend, Backend::Claude | Backend::Gemini)
-            || case.store == Store::FactsGated)
-    {
+    if case.store.facts_only() {
         let held = epoch(seed, &clock, &format!("{label} steers"), async {
             let (_, _, gated) = media.checked(case.store).await?;
             let facts = gated.ok_or("a gated store opened without its gate facts")?;
@@ -2036,7 +2077,7 @@ fn simulate_case(seed: u64, case: &Case, mutation: CarryMutation) -> (Run, u64) 
                 "no facts-only model request that got an answer held the carried steer".to_owned(),
             );
         }
-        if case.store == Store::FactsGated && answered {
+        if case.store.facts_only() && answered {
             let read = check_read(seed, &clock, &media, case.store);
             if read != Some(true) {
                 run.wrong.push(format!(
@@ -2080,7 +2121,7 @@ fn simulate_case(seed: u64, case: &Case, mutation: CarryMutation) -> (Run, u64) 
                 .filter(|(body, _)| !body.contains(CONTINUED))
                 .count()
         });
-        if false && case.first == First::Read && restarted > 0 {
+        if case.store == Store::StoredCodex && case.first == First::Read && restarted > 0 {
             run.wrong.push(format!(
                 "{restarted} requests of a stored facts-only session sent its whole history instead of continuing"
             ));
@@ -2208,6 +2249,23 @@ struct Outcome {
     wrong: Option<String>,
 }
 
+fn check_codex_envelope() -> Result<(), String> {
+    use nanocode_gates::Extract;
+    let extract = nanocode_backend_codex::durability::CodexExtract::new(true, Vec::new());
+    let response = json!({"id":"resp_carry", "model":CUSTOM_MODEL, "status":"completed",
+        "usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}, "output":[]});
+    let raw = serde_json::value::to_raw_value(&response).map_err(|e| e.to_string())?;
+    let blocks = extract.blocks(&raw)?.blocks;
+    let actual: Value =
+        serde_json::from_str(extract.response(&blocks)?.get()).map_err(|e| e.to_string())?;
+    if actual != response {
+        return Err(format!(
+            "the Codex gate log changed the response envelope: {actual}"
+        ));
+    }
+    Ok(())
+}
+
 fn simulate(seed: u64, mutation: CarryMutation, gatelog: bool) -> Outcome {
     nanocode_durability::sim::mutate(mutation.durability());
     nanocode::claude::sim::mutate(mutation.claude());
@@ -2224,6 +2282,11 @@ fn simulate(seed: u64, mutation: CarryMutation, gatelog: bool) -> Outcome {
     };
     let mut digest = FNV_OFFSET;
     let mut wrong = Vec::new();
+    if nanocode_gatelog::formats::codex_turns_written()
+        && let Err(error) = check_codex_envelope()
+    {
+        wrong.push(error);
+    }
     let mut cases = Vec::new();
     if gatelog {
         for backend in [Backend::Claude, Backend::Codex, Backend::Gemini] {
@@ -2265,6 +2328,12 @@ fn simulate(seed: u64, mutation: CarryMutation, gatelog: bool) -> Outcome {
         }
     }
     } // end else !gatelog
+    cases.push(Case {
+        backend: Backend::Codex,
+        first: First::Read,
+        crash: Crash::BetweenTurns,
+        store: Store::StoredCodex,
+    });
     for case in &cases {
         let (run, calls) = simulate_case(seed, case, mutation);
         stats.cases += 1;
