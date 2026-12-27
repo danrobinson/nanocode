@@ -363,13 +363,15 @@ impl nanocode_agent_types::BackendFailure for ResponseError {
             return RunFailure::new(RunFailureKind::Provider);
         };
         let advice = source.retry_advice();
+        let (kind, reset) = source.failure();
         RunFailure::provider(
-            source.failure_kind(),
+            kind,
             advice.is_some(),
             advice
                 .and_then(|a| a.server_delay)
                 .map(|d| d.remaining_delay()),
         )
+        .limit_resets_after(reset)
     }
 
     fn requires_image_repair(&self) -> bool {

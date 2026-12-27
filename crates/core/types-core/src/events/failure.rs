@@ -12,6 +12,7 @@ pub enum RunFailureKind {
     Interrupted,
     Auth,
     RateLimit,
+    UsageLimit,
     ServiceUnavailable,
     RequestRejected,
     Timeout,
@@ -46,6 +47,8 @@ pub struct RunFailure {
     pub provider_retryable: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_after_ms: Option<u64>,
 }
 
 impl RunFailure {
@@ -55,6 +58,7 @@ impl RunFailure {
             kind,
             provider_retryable: None,
             retry_after_ms: None,
+            limit_resets_after_ms: None,
         }
     }
 
@@ -65,11 +69,20 @@ impl RunFailure {
         Self {
             kind,
             provider_retryable: Some(retryable),
-            retry_after_ms: delay
-                .filter(|_| retryable)
-                .and_then(|d| u64::try_from(d.as_nanos().div_ceil(1_000_000)).ok()),
+            retry_after_ms: delay.filter(|_| retryable).and_then(millis),
+            limit_resets_after_ms: None,
         }
     }
+
+    #[must_use]
+    pub fn limit_resets_after(mut self, reset: Option<Duration>) -> Self {
+        self.limit_resets_after_ms = reset.and_then(millis);
+        self
+    }
+}
+
+fn millis(duration: Duration) -> Option<u64> {
+    u64::try_from(duration.as_nanos().div_ceil(1_000_000)).ok()
 }
 
 impl AgentEvent {

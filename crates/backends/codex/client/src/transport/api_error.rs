@@ -100,17 +100,24 @@ pub(super) fn api_error_code_message(event: &str) -> Option<(String, String)> {
     Some((code, message))
 }
 
-pub(super) fn failure_kind(event: &str) -> RunFailureKind {
+pub(super) fn failure(
+    event: &str,
+    status: Option<u16>,
+) -> (RunFailureKind, Option<std::time::Duration>) {
+    let fallback = status.map_or(RunFailureKind::Provider, RunFailureKind::from_http_status);
     let Ok(event) = serde_json::from_str::<ApiErrorEnvelope>(event) else {
-        return RunFailureKind::Provider;
+        return (fallback, None);
     };
-    match event.code().or_else(|| event.error()?.kind.as_deref()) {
-        Some(
-            "rate_limit_exceeded"
-            | "turn_rate_limit_exceeded"
-            | "usage_limit_reached"
-            | "insufficient_quota",
-        ) => RunFailureKind::RateLimit,
+    if !crate::sim::mutated(crate::sim::Mutation::UsageLimitUnclassified)
+        && event.matches_code(is_usage_limit)
+    {
+        return (RunFailureKind::UsageLimit, event.limit_reset());
+    }
+    if status.is_some() {
+        return (fallback, None);
+    }
+    let kind = match event.code().or_else(|| event.error()?.kind.as_deref()) {
+        Some("rate_limit_exceeded" | "turn_rate_limit_exceeded") => RunFailureKind::RateLimit,
         Some(
             "server_is_overloaded"
             | "slow_down"
@@ -124,7 +131,8 @@ pub(super) fn failure_kind(event: &str) -> RunFailureKind {
         _ => event
             .status
             .map_or(RunFailureKind::Provider, RunFailureKind::from_http_status),
-    }
+    };
+    (kind, None)
 }
 
 pub(super) fn api_error_status(event: &str) -> Option<u16> {
@@ -156,11 +164,25 @@ pub(super) fn api_error_throttle(event: &str) -> Option<Option<std::time::Durati
                 "usage_limit_reached" | "rate_limit_exceeded" | "insufficient_quota"
             )
         });
-    throttled.then(|| {
-        error
-            .and_then(|error| error.resets_in_seconds)
-            .map(std::time::Duration::from_secs)
-    })
+    throttled.then(|| event.limit_reset())
+}
+
+pub(super) fn http_429_reset(body: &str) -> Option<std::time::Duration> {
+    serde_json::from_str::<ApiErrorEnvelope>(body)
+        .ok()?
+        .limit_reset()
+}
+
+fn is_usage_limit(code: &str) -> bool {
+    matches!(
+        code,
+        "usage_limit_reached"
+            | "insufficient_quota"
+            | "credit_balance_exhausted"
+            | "api_key_spend_limit_exceeded"
+            | "project_spend_limit_exceeded"
+            | "organization_spend_limit_exceeded"
+    )
 }
 
 pub(super) fn api_error_is_connection_expired(event: &str) -> bool {
@@ -225,13 +247,7 @@ pub(super) fn is_terminal_response_failure(code: &str) -> bool {
     matches!(
         code,
         "context_length_exceeded"
-            | "insufficient_quota"
             | "usage_not_included"
-            | "usage_limit_reached"
-            | "credit_balance_exhausted"
-            | "api_key_spend_limit_exceeded"
-            | "project_spend_limit_exceeded"
-            | "organization_spend_limit_exceeded"
             | "flex_unavailable"
             | "content_policy_violation"
             | "inference_hook_denied"
@@ -244,7 +260,7 @@ pub(super) fn is_terminal_response_failure(code: &str) -> bool {
             | "misalignment_policy_violation"
             | "invalid_prompt"
             | "bio_policy"
-    )
+    ) || is_usage_limit(code)
 }
 
 pub(super) fn api_error_is_terminal(event: &str) -> bool {
@@ -322,6 +338,10 @@ struct ApiErrorEnvelope {
     response: Option<ApiErrorResponse>,
     #[serde(default)]
     headers: HashMap<String, RetryAfterValue>,
+    #[serde(default)]
+    resets_in_seconds: serde_json::Value,
+    #[serde(default)]
+    resets_at: serde_json::Value,
 }
 
 impl ApiErrorEnvelope {
@@ -340,43 +360,50 @@ impl ApiErrorEnvelope {
         })
     }
 
-    fn is_terminal(&self) -> bool {
-        self.is_content_filter()
-            || [self.code.as_deref(), self.event_type.as_deref()]
+    fn details(&self) -> impl Iterator<Item = &ApiErrorDetail> {
+        self.error.iter().chain(
+            self.response
+                .iter()
+                .filter_map(|response| response.error.as_ref()),
+        )
+    }
+
+    fn matching_detail(&self, matches: fn(&str) -> bool) -> Option<&ApiErrorDetail> {
+        self.details().find(|error| {
+            [error.code.as_deref(), error.kind.as_deref()]
                 .into_iter()
                 .flatten()
-                .any(is_terminal_response_failure)
-            || [
-                self.error.as_ref(),
-                self.response
-                    .as_ref()
-                    .and_then(|response| response.error.as_ref()),
-            ]
+                .any(matches)
+        })
+    }
+
+    fn matches_code(&self, matches: fn(&str) -> bool) -> bool {
+        [self.code.as_deref(), self.event_type.as_deref()]
             .into_iter()
             .flatten()
-            .any(|error| {
-                [error.code.as_deref(), error.kind.as_deref()]
-                    .into_iter()
-                    .flatten()
-                    .any(is_terminal_response_failure)
-            })
+            .any(matches)
+            || self.matching_detail(matches).is_some()
+    }
+
+    fn limit_reset(&self) -> Option<std::time::Duration> {
+        self.matching_detail(is_usage_limit)
+            .or_else(|| self.error())
+            .and_then(|error| limit_reset(&error.resets_in_seconds, &error.resets_at))
+            .or_else(|| limit_reset(&self.resets_in_seconds, &self.resets_at))
+    }
+
+    fn is_terminal(&self) -> bool {
+        self.is_content_filter()
+            || self.matches_code(is_terminal_response_failure)
             || self.detail.as_deref().is_some_and(upstream_client_error)
-            || [
-                self.error.as_ref(),
-                self.response
-                    .as_ref()
-                    .and_then(|response| response.error.as_ref()),
-            ]
-            .into_iter()
-            .flatten()
-            .filter_map(|error| error.message.as_deref())
-            .any(upstream_client_error)
+            || self
+                .details()
+                .filter_map(|error| error.message.as_deref())
+                .any(upstream_client_error)
     }
 
     fn error(&self) -> Option<&ApiErrorDetail> {
-        self.error
-            .as_ref()
-            .or_else(|| self.response.as_ref()?.error.as_ref())
+        self.details().next()
     }
 
     fn code(&self) -> Option<&str> {
@@ -427,7 +454,23 @@ struct ApiErrorDetail {
     #[serde(default)]
     retry_after: Option<f64>,
     #[serde(default)]
-    resets_in_seconds: Option<u64>,
+    resets_in_seconds: serde_json::Value,
+    #[serde(default)]
+    resets_at: serde_json::Value,
+}
+
+fn limit_reset(
+    seconds: &serde_json::Value,
+    timestamp: &serde_json::Value,
+) -> Option<std::time::Duration> {
+    let millis = |value: &serde_json::Value| {
+        u64::try_from(std::time::Duration::from_secs(value.as_u64()?).as_millis()).ok()
+    };
+    let now = nanocode_platform::unix_millis();
+    millis(seconds)
+        .filter(|delay| now.checked_add(*delay).is_some())
+        .or_else(|| millis(timestamp)?.checked_sub(now))
+        .map(std::time::Duration::from_millis)
 }
 
 #[derive(Deserialize)]

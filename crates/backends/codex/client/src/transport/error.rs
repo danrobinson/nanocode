@@ -8,8 +8,8 @@ use super::RetryAfter;
 use super::api_error::{
     api_error_code_message, api_error_has_code, api_error_is_checkpoint_missing,
     api_error_is_connection_expired, api_error_is_content_filter, api_error_is_response_failure,
-    api_error_is_terminal, api_error_status, api_error_throttle, invalid_tool_schema_path,
-    retryable_api_error, retryable_api_error_received,
+    api_error_is_terminal, api_error_status, api_error_throttle, http_429_reset,
+    invalid_tool_schema_path, retryable_api_error, retryable_api_error_received,
 };
 
 #[derive(Debug)]
@@ -399,11 +399,12 @@ impl ResponsesError {
         })
     }
 
-    pub(crate) fn failure_kind(&self) -> RunFailureKind {
-        match self {
+    pub(crate) fn failure(&self) -> (RunFailureKind, Option<std::time::Duration>) {
+        let kind = match self {
             Self::Authorization { .. } | Self::InvalidAuthorization { .. } => RunFailureKind::Auth,
-            Self::HandshakeRejected { status, .. } | Self::HttpRejected { status, .. } => {
-                RunFailureKind::from_http_status(*status)
+            Self::HandshakeRejected { status, body, .. }
+            | Self::HttpRejected { status, body, .. } => {
+                return super::api_error::failure(body, Some(*status));
             }
             Self::ContextWindowExceeded { .. } => RunFailureKind::ContextWindowExceeded,
             Self::InvalidImageRequest { .. } | Self::InvalidToolSchema { .. } => {
@@ -420,9 +421,10 @@ impl ResponsesError {
             | Self::UnexpectedEnd
             | Self::HttpRequest { .. } => RunFailureKind::Transport,
             Self::Interrupted { .. } => RunFailureKind::Interrupted,
-            Self::Api { event, .. } => super::api_error::failure_kind(event),
+            Self::Api { event, .. } => return super::api_error::failure(event, None),
             _ => RunFailureKind::Provider,
-        }
+        };
+        (kind, None)
     }
 
     pub(crate) fn is_stall(&self) -> bool {
@@ -466,7 +468,7 @@ impl ResponsesError {
             }
             | Self::HandshakeRejected {
                 status: 429, body, ..
-            } => Some(api_error_throttle(body).flatten().max(hinted)),
+            } => Some(http_429_reset(body).max(hinted)),
             Self::Api { event, .. } => api_error_throttle(event).map(|reset| reset.max(hinted)),
             _ => None,
         }
