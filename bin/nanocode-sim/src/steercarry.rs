@@ -1358,27 +1358,50 @@ async fn plain_turn(agent: &nanocode::Agent, wire: &Wire) -> Result<(), String> 
         .map_err(|error| format!("other turn result: {error}"))
 }
 
-async fn steer_inputs(store: &impl nanocode_durability_core::StateStore) -> Result<usize, String> {
-    let logs = nanocode_durability_core::StateStore::facts(store)
-        .ok_or("a facts-only store serves no fact logs")?;
-    let replay = logs
+async fn check_steer_inputs(
+    facts: &nanocode_gates::GateFacts,
+    turn: &str,
+    pending: bool,
+    placed: bool,
+) -> Result<(), String> {
+    use nanocode_durability_core::{Fact, FactLogs, InputKind, Value, pending_after};
+
+    let replay = facts
         .scoped(SESSION, true)
         .replay()
         .await
         .map_err(|error| format!("steer facts unreadable: {error}"))?;
-    Ok(replay
-        .facts
-        .iter()
-        .filter(|(_, fact)| match fact {
-            nanocode_durability_core::Fact::Input(input) => {
-                input.kind
-                    == nanocode_durability_core::InputKind::Steer {
-                        message_id: Some(STEER_ID.to_owned()),
-                    }
-            }
-            _ => false,
-        })
-        .count())
+    let kind = InputKind::Steer {
+        message_id: Some(STEER_ID.to_owned()),
+    };
+    let mut counts = (0, 0);
+    for (_, fact) in &replay.facts {
+        let Fact::Input(input) = fact else { continue };
+        if input.kind != kind {
+            continue;
+        }
+        if input.turn != turn {
+            return Err(format!(
+                "a steer survived in {}, expected {turn}",
+                input.turn
+            ));
+        }
+        let Value::Inline(metadata) = &input.metadata else {
+            return Err("missing inline steer metadata".to_owned());
+        };
+        if pending_after(metadata).is_some() {
+            counts.0 += 1;
+        } else {
+            counts.1 += 1;
+        }
+    }
+    let expected = (usize::from(pending), usize::from(placed));
+    if counts != expected {
+        return Err(format!(
+            "{turn} held {counts:?} pending and placed steer inputs, expected {expected:?}"
+        ));
+    }
+    Ok(())
 }
 
 async fn read(store: &SessionStore) -> Result<Option<bool>, String> {
@@ -1675,7 +1698,6 @@ struct Run {
 struct Seen {
     stage: Atom<Stage>,
     first_read: Atom<Option<Option<bool>>>,
-    written: Atom<usize>,
     refused: Atom<Option<String>>,
     explicit_from: Atom<Option<usize>>,
 }
@@ -1759,28 +1781,21 @@ async fn epoch_work(
             .steer_receipt(STEER_ID.to_owned(), Prompt::new(STEER_TEXT))
             .await
             .map_err(|error| format!("steer_receipt: {error}"))?;
-        let held = match &gated {
-            Some(facts) => {
-                steer_inputs(&nanocode_gates::GateStateStore::new(Arc::clone(facts))).await?
-            }
-            None => 0,
-        };
-        if case.store.compacts() && held > 0 {
-            return Err(format!(
-                "a reopened compacted gate log's live context still holds the steer {held} times"
-            ));
+        let carried = case.first == First::Unread && case.crash == Crash::WhileHolding;
+        if case.store.compacts() {
+            let facts = gated
+                .as_ref()
+                .ok_or("missing gate facts after compaction")?;
+            check_steer_inputs(facts, NEXT_REQUEST, false, carried).await?;
         }
-        let held = match &gated {
-            Some(_) => *seen.written.get(),
-            None => held,
-        };
-        let expected = match held {
-            0 => nanocode::SteerReceiptStatus::Absent,
-            _ => nanocode::SteerReceiptStatus::Accepted,
+        let expected = if case.first != First::Unread || carried {
+            nanocode::SteerReceiptStatus::Accepted
+        } else {
+            nanocode::SteerReceiptStatus::Absent
         };
         if receipt != expected {
             return Err(format!(
-                "a reopened facts-only session answered {receipt:?} for a steer its log holds {held} times"
+                "a reopened facts-only session answered {receipt:?} for the steer, expected {expected:?}"
             ));
         }
     }
@@ -1790,8 +1805,13 @@ async fn epoch_work(
             if case.backend == Backend::Codex && case.first == First::Read {
                 check_codex_result(facts, case.store == Store::StoredCodex).await?;
             }
-            seen.written
-                .set(steer_inputs(&nanocode_gates::GateStateStore::new(Arc::clone(facts))).await?);
+            check_steer_inputs(
+                facts,
+                FIRST_REQUEST,
+                case.backend != Backend::Gemini,
+                case.first != First::Unread,
+            )
+            .await?;
         }
         seen.first_read.set(Some(read(&store).await?));
         seen.stage.set(Stage::BetweenTurns);
@@ -1904,7 +1924,6 @@ fn simulate_case(seed: u64, case: &Case, mutation: CarryMutation) -> (Run, u64) 
     let seen = Seen {
         stage: Atom::new(Stage::Fresh),
         first_read: Atom::new(None),
-        written: Atom::new(0),
         refused: Atom::new(None),
         explicit_from: Atom::new(None),
     };
