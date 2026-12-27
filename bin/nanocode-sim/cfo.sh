@@ -1017,6 +1017,8 @@ default_table='
 1 canary_audit_parity_host_tokens_empty_refresh_rejected canary:8 --scenario audit_parity --mutation host_tokens_empty_refresh_rejected
 1 canary_audit_parity_missing_refresh_selects_host_tokens canary:8 --scenario audit_parity --mutation missing_refresh_selects_host_tokens
 1 canary_audit_parity_host_token_reload_unchecked canary:8 --scenario audit_parity --mutation host_token_reload_unchecked
+1 canary_audit_parity_expired_host_token_selected canary:8 --scenario audit_parity --mutation expired_host_token_selected
+1 canary_audit_parity_host_token_account_ignored canary:8 --scenario audit_parity --mutation host_token_account_ignored
 4 prompt_cache pass --scenario prompt_cache
 2 prompt_cache_codex_input_files pass --scenario prompt_cache --codex-input-files
 1 prompt_cache_twice pass --scenario prompt_cache --twice

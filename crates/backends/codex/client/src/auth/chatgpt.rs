@@ -408,6 +408,16 @@ impl StoredCredentials {
         };
         let claims: IdClaims = decode_jwt(&tokens.id_token)?;
         let auth = claims.auth.unwrap_or_default();
+        if refresh_token.is_none()
+            && let (Some(selected), Some(claimed)) = (&tokens.account_id, &auth.account_id)
+            && selected != claimed
+            && !crate::sim::mutated(crate::sim::Mutation::HostTokenAccountIgnored)
+        {
+            return Err(ChatGptAuthError::InvalidStore {
+                path: path.to_path_buf(),
+                detail: "host account ID disagrees with the ChatGPT ID token".into(),
+            });
+        }
         let account_id = tokens
             .account_id
             .clone()
@@ -998,6 +1008,9 @@ fn refreshed_credentials(
 
 impl OpenAiAuthSource for ManagedChatGptAuth {
     fn validate(&self) -> Result<(), OpenAiAuthError> {
+        if crate::sim::mutated(crate::sim::Mutation::ExpiredHostTokenSelected) {
+            return Ok(());
+        }
         self.inner.state().checked_snapshot().map(|_| ())
     }
 
