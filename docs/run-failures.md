@@ -30,7 +30,8 @@ A 503 with an explicit retry veto can produce this payload fragment.
   milliseconds, rounded up. Codex reports it from the provider's
   `resets_in_seconds`, or from `resets_at` as the time remaining at
   classification. Codex ignores malformed reset fields. A retry veto preserves
-  the reset time.
+  the reset time. This field is for reporting. It does not set the credential
+  pool cooldown or schedule a retry.
 
 A usage limit with a reset can produce this payload fragment.
 

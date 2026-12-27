@@ -17,9 +17,12 @@ use nanocode_durability::{self as durability, CheckpointFormat, SessionStore, Sh
 use nanocode_tool_host::{Tools, ToolsBuildError, image::ImageHistory};
 
 #[must_use]
-pub fn run_failure(error: &NanocodeError) -> RunFailure {
+pub fn run_failure(mut error: &NanocodeError) -> RunFailure {
     use durability::{Error, StoreError};
     use nanocode_tool_host::embedded::CodeModeHostError;
+    while let NanocodeError::Shutdown(source) = error {
+        error = source;
+    }
     RunFailure::new(match error {
         NanocodeError::TurnCancelled => RunFailureKind::Cancelled,
         NanocodeError::TurnStopped | NanocodeError::AgentStopped => RunFailureKind::Interrupted,
@@ -41,7 +44,6 @@ pub fn run_failure(error: &NanocodeError) -> RunFailure {
         | NanocodeError::InvalidExecutionPolicy(_)
         | NanocodeError::ExecutionPayload(_) => RunFailureKind::ExecutionPolicy,
         NanocodeError::Response(error) => return error.run_failure(),
-        NanocodeError::Shutdown(source) => return run_failure(source),
         _ => RunFailureKind::Unknown,
     })
 }

@@ -94,6 +94,7 @@ pub enum AuditParityMutation {
     RunFailureKindLost,
     ProviderRetryVetoLost,
     UsageLimitUnclassified,
+    LimitResetCoolsCredential,
     AssistantTextKeepsStale,
     AssistantTextIgnoresRunStart,
     ReportedUsdRejectsEmptyObject,
@@ -124,6 +125,7 @@ impl AuditParityMutation {
         Self::RunFailureKindLost,
         Self::ProviderRetryVetoLost,
         Self::UsageLimitUnclassified,
+        Self::LimitResetCoolsCredential,
         Self::AssistantTextKeepsStale,
         Self::AssistantTextIgnoresRunStart,
         Self::ReportedUsdRejectsEmptyObject,
@@ -157,6 +159,7 @@ impl AuditParityMutation {
             "run_failure_kind_lost" => Some(Self::RunFailureKindLost),
             "provider_retry_veto_lost" => Some(Self::ProviderRetryVetoLost),
             "usage_limit_unclassified" => Some(Self::UsageLimitUnclassified),
+            "limit_reset_cools_credential" => Some(Self::LimitResetCoolsCredential),
             "assistant_text_keeps_stale" => Some(Self::AssistantTextKeepsStale),
             "assistant_text_ignores_run_start" => Some(Self::AssistantTextIgnoresRunStart),
             "reported_usd_rejects_empty_object" => Some(Self::ReportedUsdRejectsEmptyObject),
@@ -190,6 +193,7 @@ impl AuditParityMutation {
             Self::RunFailureKindLost => "run_failure_kind_lost",
             Self::ProviderRetryVetoLost => "provider_retry_veto_lost",
             Self::UsageLimitUnclassified => "usage_limit_unclassified",
+            Self::LimitResetCoolsCredential => "limit_reset_cools_credential",
             Self::AssistantTextKeepsStale => "assistant_text_keeps_stale",
             Self::AssistantTextIgnoresRunStart => "assistant_text_ignores_run_start",
             Self::ReportedUsdRejectsEmptyObject => "reported_usd_rejects_empty_object",
@@ -568,21 +572,52 @@ fn check_provider_retry() -> Result<(), String> {
     Ok(())
 }
 
-fn check_usage_limit() -> Result<(), String> {
-    use nanocode_agent::configuration::run_failure;
-    use nanocode_agent_core::NanocodeError;
-    const RESET_SECS: u64 = 14_400;
-    let failure = |error: ResponsesError| {
-        run_failure(&NanocodeError::from(nanocode::codex::ResponseError::from(
-            error,
-        )))
-    };
-    let rejected = |body: Value| ResponsesError::HttpRejected {
+fn check_limit_cooldowns(reset_secs: u64) -> Result<(), String> {
+    use codex_client_sim::throttled_for;
+    let generic = rejected_429(json!({"resets_in_seconds":reset_secs}));
+    let top = rejected_429(json!({"type":"usage_limit_reached","resets_in_seconds":reset_secs}));
+    let nested = json!({"error":{"type":"usage_limit_reached","resets_in_seconds":reset_secs}});
+    let unknown = ResponsesError::api_event(
+        json!({"type":"error","resets_in_seconds":reset_secs}).to_string(),
+    );
+    let expected = Some(Some(Duration::from_secs(reset_secs)));
+    if throttled_for(&generic) != Some(None)
+        || throttled_for(&top) != Some(None)
+        || throttled_for(&unknown).is_some()
+    {
+        return Err("reporting a reset changed credential cooldowns".to_owned());
+    }
+    if throttled_for(&ResponsesError::api_event(nested.to_string())) != expected
+        || throttled_for(&rejected_429(nested)) != expected
+    {
+        return Err("lost the credential cooldown on a nested usage limit".to_owned());
+    }
+    if failure(top).limit_resets_after_ms != Some(reset_secs * 1_000) {
+        return Err("top-level quota reset was lost".to_owned());
+    }
+    Ok(())
+}
+
+fn rejected_429(body: Value) -> ResponsesError {
+    ResponsesError::HttpRejected {
         status: 429,
         body: body.to_string(),
         retry_after: None,
         should_retry: None,
-    };
+    }
+}
+
+fn failure(error: ResponsesError) -> nanocode_agent_core::events::RunFailure {
+    use nanocode_agent::configuration::run_failure;
+    use nanocode_agent_core::NanocodeError;
+    run_failure(&NanocodeError::from(nanocode::codex::ResponseError::from(
+        error,
+    )))
+}
+
+fn check_usage_limit() -> Result<(), String> {
+    const RESET_SECS: u64 = 14_400;
+    check_limit_cooldowns(RESET_SECS)?;
     let limit = failure(ResponsesError::api_event(
         json!({
             "type": "response.failed", "status": 429,
@@ -601,7 +636,7 @@ fn check_usage_limit() -> Result<(), String> {
         .duration_since(nanocode_platform::UNIX_EPOCH)
         .map_err(|error| error.to_string())?
         .as_secs();
-    let dated = failure(rejected(json!({
+    let dated = failure(rejected_429(json!({
         "error":{"type":"usage_limit_reached","resets_in_seconds":"bad","resets_at":now + RESET_SECS}
     })));
     if dated.kind != RunFailureKind::UsageLimit
@@ -614,8 +649,8 @@ fn check_usage_limit() -> Result<(), String> {
         ));
     }
     for error in [
-        rejected(json!({"error":{"code":"credit_balance_exhausted","resets_at":"bad"}})),
-        rejected(json!({"error":{"type":"insufficient_quota","resets_in_seconds":u64::MAX}})),
+        rejected_429(json!({"error":{"code":"credit_balance_exhausted","resets_at":"bad"}})),
+        rejected_429(json!({"error":{"type":"insufficient_quota","resets_in_seconds":u64::MAX}})),
         ResponsesError::api_event(json!({"type":"usage_limit_reached","status":429}).to_string()),
         ResponsesError::api_event(
             json!({
@@ -633,7 +668,7 @@ fn check_usage_limit() -> Result<(), String> {
             return Err(format!("exhausted allowance misreported: {limit:?}"));
         }
     }
-    let rate = failure(rejected(
+    let rate = failure(rejected_429(
         json!({"error":{"code":"rate_limit_exceeded","resets_in_seconds":RESET_SECS}}),
     ));
     if rate.kind != RunFailureKind::RateLimit || rate.limit_resets_after_ms.is_some() {
@@ -1329,6 +1364,9 @@ fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditPar
         }
         AuditParityMutation::UsageLimitUnclassified => {
             codex_client_sim::Mutation::UsageLimitUnclassified
+        }
+        AuditParityMutation::LimitResetCoolsCredential => {
+            codex_client_sim::Mutation::LimitResetCoolsCredential
         }
         _ => codex_client_sim::Mutation::None,
     };

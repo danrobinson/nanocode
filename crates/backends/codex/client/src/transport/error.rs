@@ -8,8 +8,8 @@ use super::RetryAfter;
 use super::api_error::{
     api_error_code_message, api_error_has_code, api_error_is_checkpoint_missing,
     api_error_is_connection_expired, api_error_is_content_filter, api_error_is_response_failure,
-    api_error_is_terminal, api_error_status, api_error_throttle, http_429_reset,
-    invalid_tool_schema_path, retryable_api_error, retryable_api_error_received,
+    api_error_is_terminal, api_error_status, api_error_throttle, invalid_tool_schema_path,
+    retryable_api_error, retryable_api_error_received,
 };
 
 #[derive(Debug)]
@@ -468,7 +468,12 @@ impl ResponsesError {
             }
             | Self::HandshakeRejected {
                 status: 429, body, ..
-            } => Some(http_429_reset(body).max(hinted)),
+            } => {
+                if crate::sim::mutated(crate::sim::Mutation::LimitResetCoolsCredential) {
+                    return Some(self.failure().1.max(hinted));
+                }
+                Some(api_error_throttle(body).flatten().max(hinted))
+            }
             Self::Api { event, .. } => api_error_throttle(event).map(|reset| reset.max(hinted)),
             _ => None,
         }
