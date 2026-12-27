@@ -38,7 +38,6 @@ const SIDE_QUESTION: &str = "SIDEQUESTION which ledger";
 const CUSTOM_MODEL: &str = "sim-custom";
 const LONG_RESULT: &str = "held ledger line ";
 const LONG_RESULT_REPEATS: usize = nanocode_backend_codex::client::session::TOOL_OUTPUT_TOKEN_LIMIT;
-const CONTINUED: &str = "\"previous_response_id\"";
 const HELD_IMAGE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const CLAUDE_MODEL: &str = "claude-haiku-5-5";
 const BASE_URL: &str = "http://model.sim/v1";
@@ -638,10 +637,14 @@ impl Wire {
     async fn reply(&self, body: &[u8]) -> Option<bool> {
         self.calls.fetch_add(1, Ordering::AcqRel);
         let failing = self.failing.load(Ordering::Acquire);
+        let hanging = self.hang.swap(false, Ordering::AcqRel);
         self.bodies.update(|bodies| {
-            bodies.push((String::from_utf8_lossy(body).into_owned(), !failing));
+            bodies.push((
+                String::from_utf8_lossy(body).into_owned(),
+                !failing && !hanging,
+            ));
         });
-        if self.hang.swap(false, Ordering::AcqRel) {
+        if hanging {
             std::future::pending::<()>().await;
         }
         (!failing).then(|| self.script.update(VecDeque::pop_front).unwrap_or(false))
@@ -2141,29 +2144,10 @@ fn simulate_case(seed: u64, case: &Case, mutation: CarryMutation) -> (Run, u64) 
                 pair[1].0, pair[0].0
             ));
         }
-        let side = wire.bodies.read(|bodies| {
-            bodies
-                .iter()
-                .filter(|(body, _)| body.contains(SIDE_QUESTION) && body.contains(CONTINUED))
-                .count()
-        });
-        if side > 0 {
-            run.wrong.push(format!(
-                "{side} side questions of a stored facts-only session continued its main response"
-            ));
-        }
-        let restarted = wire.bodies.read(|bodies| {
-            bodies
-                .iter()
-                .filter(|(body, _)| !body.contains(SIDE_QUESTION))
-                .skip(1)
-                .filter(|(body, _)| !body.contains(CONTINUED))
-                .count()
-        });
-        if case.store == Store::StoredCodex && case.first == First::Read && restarted > 0 {
-            run.wrong.push(format!(
-                "{restarted} requests of a stored facts-only session sent its whole history instead of continuing"
-            ));
+        if case.store == Store::StoredCodex
+            && let Err(error) = wire.bodies.read(|bodies| check_continuation(bodies))
+        {
+            run.wrong.push(error);
         }
         let opened = seen.explicit_from.get().unwrap_or(usize::MAX);
         let unset = wire.bodies.read(|bodies| {
@@ -2286,6 +2270,34 @@ struct Outcome {
     digest: u64,
     stats: CarryStats,
     wrong: Option<String>,
+}
+
+fn check_continuation(bodies: &[(String, bool)]) -> Result<(), String> {
+    let mut previous = None;
+    let mut side = 0;
+    for (index, (body, answered)) in bodies.iter().enumerate() {
+        let request: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
+        let actual = request.get("previous_response_id");
+        if body.contains(SIDE_QUESTION) {
+            side += 1;
+            if actual.is_some() {
+                return Err("a side question continued the main Codex response".to_owned());
+            }
+        } else {
+            if actual != previous.as_ref() {
+                return Err(format!(
+                    "Codex request {index} continued {actual:?}, expected {previous:?}"
+                ));
+            }
+            if *answered {
+                previous = Some(Value::String(format!("resp_carry{}", index + 1)));
+            }
+        }
+    }
+    if side != 1 {
+        return Err(format!("expected one Codex side question, saw {side}"));
+    }
+    Ok(())
 }
 
 fn check_codex_envelope() -> Result<(), String> {
