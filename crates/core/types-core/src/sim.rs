@@ -10,6 +10,7 @@ pub enum Mutation {
     RunNoticeAsError,
     AssistantTextKeepsStale,
     AssistantTextIgnoresRunStart,
+    UnknownCostStatusRefused,
     ReportedUsdRejectsEmptyObject,
 }
 

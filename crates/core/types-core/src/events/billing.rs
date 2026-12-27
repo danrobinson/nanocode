@@ -11,6 +11,7 @@ pub struct ModelCallBilling {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
+    try_from = "CostFields",
     tag = "cost_status",
     content = "cost_nano_usd",
     rename_all = "snake_case"
@@ -21,6 +22,38 @@ pub enum ModelCallCost {
     ReportedByProvider(u64),
     Unpriced,
     UsageNotReported,
+    Other,
+}
+
+#[derive(Deserialize)]
+struct CostFields {
+    cost_status: CostStatus,
+    cost_nano_usd: Option<u64>,
+}
+
+impl TryFrom<CostFields> for ModelCallCost {
+    type Error = &'static str;
+
+    fn try_from(fields: CostFields) -> Result<Self, Self::Error> {
+        match (fields.cost_status, fields.cost_nano_usd) {
+            (CostStatus::EstimatedFromUsage, Some(amount)) => Ok(Self::EstimatedFromUsage(amount)),
+            (CostStatus::ReportedByProvider, Some(amount)) => Ok(Self::ReportedByProvider(amount)),
+            (CostStatus::Unpriced, None) => Ok(Self::Unpriced),
+            (CostStatus::UsageNotReported, None) => Ok(Self::UsageNotReported),
+            (CostStatus::Other, _) => {
+                if crate::sim::mutated(crate::sim::Mutation::UnknownCostStatusRefused) {
+                    return Err("unknown cost status");
+                }
+                Ok(Self::Other)
+            }
+            (CostStatus::EstimatedFromUsage | CostStatus::ReportedByProvider, None) => {
+                Err("a priced call has no cost_nano_usd")
+            }
+            (CostStatus::Unpriced | CostStatus::UsageNotReported, Some(_)) => {
+                Err("a call without a price has a cost_nano_usd")
+            }
+        }
+    }
 }
 
 impl ModelCallCost {
@@ -31,6 +64,7 @@ impl ModelCallCost {
             Self::ReportedByProvider(_) => CostStatus::ReportedByProvider,
             Self::Unpriced => CostStatus::Unpriced,
             Self::UsageNotReported => CostStatus::UsageNotReported,
+            Self::Other => CostStatus::Other,
         }
     }
 
@@ -38,7 +72,7 @@ impl ModelCallCost {
     pub const fn nano_usd(self) -> Option<u64> {
         match self {
             Self::EstimatedFromUsage(amount) | Self::ReportedByProvider(amount) => Some(amount),
-            Self::Unpriced | Self::UsageNotReported => None,
+            Self::Unpriced | Self::UsageNotReported | Self::Other => None,
         }
     }
 }

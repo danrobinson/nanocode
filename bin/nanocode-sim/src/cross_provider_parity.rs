@@ -70,6 +70,7 @@ pub enum CrossProviderParityMutation {
     UnpricedAsZero,
     CodexServedTierIgnored,
     CallBillingLost,
+    UnknownCostStatusRefused,
     ClaudeServedSpeedIgnored,
 }
 
@@ -86,6 +87,7 @@ impl CrossProviderParityMutation {
             "codex_anthropic_first_party_retarget" => Some(Self::CodexAnthropicFirstPartyRetarget),
             "unpriced_as_zero" => Some(Self::UnpricedAsZero),
             "call_billing_lost" => Some(Self::CallBillingLost),
+            "unknown_cost_status_refused" => Some(Self::UnknownCostStatusRefused),
             "codex_served_tier_ignored" => Some(Self::CodexServedTierIgnored),
             "claude_served_speed_ignored" => Some(Self::ClaudeServedSpeedIgnored),
             _ => None,
@@ -104,6 +106,7 @@ impl CrossProviderParityMutation {
             Self::CodexAnthropicFirstPartyRetarget => "codex_anthropic_first_party_retarget",
             Self::UnpricedAsZero => "unpriced_as_zero",
             Self::CallBillingLost => "call_billing_lost",
+            Self::UnknownCostStatusRefused => "unknown_cost_status_refused",
             Self::CodexServedTierIgnored => "codex_served_tier_ignored",
             Self::ClaudeServedSpeedIgnored => "claude_served_speed_ignored",
         }
@@ -121,6 +124,7 @@ impl CrossProviderParityMutation {
             "unpriced_as_zero",
             "codex_served_tier_ignored",
             "call_billing_lost",
+            "unknown_cost_status_refused",
             "claude_served_speed_ignored",
         ]
         .join("|")
@@ -2798,6 +2802,71 @@ async fn codex_pricing_turn(
         .ok_or("pricing probe lost reported tokens".to_owned())
 }
 
+fn check_billing_wire() -> Result<(), String> {
+    use nanocode_types_core::events::{AgentEvent, AgentEventKind, EventPayload, ModelCallCost};
+
+    for (status, amount, expected) in [
+        (
+            "estimated_from_usage",
+            Some(7),
+            ModelCallCost::EstimatedFromUsage(7),
+        ),
+        (
+            "reported_by_provider",
+            Some(0),
+            ModelCallCost::ReportedByProvider(0),
+        ),
+        ("unpriced", None, ModelCallCost::Unpriced),
+        ("usage_not_reported", None, ModelCallCost::UsageNotReported),
+        ("settled_in_credits", None, ModelCallCost::Other),
+        ("settled_in_credits", Some(9), ModelCallCost::Other),
+    ] {
+        let mut billing = json!({ "cost_status": status });
+        if let Some(amount) = amount {
+            billing["cost_nano_usd"] = json!(amount);
+        }
+        let cost: ModelCallCost = serde_json::from_value(billing.clone())
+            .map_err(|error| format!("unknown_cost_status_refused: {billing}: {error}"))?;
+        billing["service_tier"] = json!("priority");
+        let event = AgentEvent {
+            protocol_version: 1,
+            request_id: Arc::from("pricing"),
+            seq: 1,
+            kind: AgentEventKind::ModelCallCompleted,
+            payload: EventPayload::encode(&json!({ "billing": billing }))
+                .map_err(|error| error.to_string())?,
+        };
+        let decoded = event
+            .model_call_billing()
+            .map_err(|error| error.to_string())?
+            .ok_or("missing call billing")?;
+        if cost != expected
+            || decoded.cost != expected
+            || decoded.service_tier != nanocode::ServiceTier::Priority
+        {
+            return Err(format!(
+                "call billing {billing} decoded to {decoded:?} and {cost:?}"
+            ));
+        }
+        if expected == ModelCallCost::Other {
+            if cost.nano_usd().is_some() || cost.status() != nanocode::CostStatus::Other {
+                return Err(format!("unknown status produced a charge: {billing}"));
+            }
+        } else if serde_json::to_value(decoded).map_err(|error| error.to_string())? != billing {
+            return Err(format!("call billing changed during round trip: {billing}"));
+        }
+    }
+    for invalid in [
+        json!({"cost_status": "estimated_from_usage"}),
+        json!({"cost_status": "unpriced", "cost_nano_usd": 9}),
+    ] {
+        if serde_json::from_value::<ModelCallCost>(invalid.clone()).is_ok() {
+            return Err(format!("accepted invalid charge: {invalid}"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn check_billing(
     events: &mut nanocode::AgentEvents,
     usage: Option<&nanocode::TurnUsage>,
@@ -3248,7 +3317,13 @@ fn run_checks(
     if mutation == CrossProviderParityMutation::CallBillingLost {
         sim::mutate(Mutation::CallBillingLost);
     }
+    if mutation == CrossProviderParityMutation::UnknownCostStatusRefused {
+        nanocode_types_core::sim::mutate(
+            nanocode_types_core::sim::Mutation::UnknownCostStatusRefused,
+        );
+    }
     let checked = run_checks_mutated(seed, mutation);
+    nanocode_types_core::sim::mutate(nanocode_types_core::sim::Mutation::None);
     sim::mutate(Mutation::None);
     claude_client_sim::mutate(ClaudeClientRule::None);
     checked
@@ -3266,6 +3341,7 @@ fn run_checks_mutated(
         check_claude_openai_wire(seed, mutation, &mut digest, &mut stats)?;
         check_codex_anthropic_wire(seed, mutation, &mut digest, &mut stats)?;
         check_model_selection_matrix(&mut digest, &mut stats)?;
+        check_billing_wire()?;
         check_claude_served_speed()?;
 
         let async_result: RefCell<Option<Result<(u64, u64, u64, u64, u64), String>>> =
