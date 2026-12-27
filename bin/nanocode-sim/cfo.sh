@@ -529,6 +529,12 @@ default_table='
 1 canary_dispatcher_sleeps_after_acting canary:40 --scenario dispatcher --mutation dispatcher_sleeps_after_acting
 1 canary_dispatcher_sleeps_after_brief_block canary:100 --scenario dispatcher --mutation dispatcher_sleeps_after_brief_block
 1 canary_dispatcher_never_reaps canary:40 --scenario dispatcher --mutation dispatcher_never_reaps
+8 shard_pack pass --scenario shard_pack
+2 shard_pack_twice pass --scenario shard_pack --twice
+1 canary_shard_pack_pack_skips_compression canary:8 --scenario shard_pack --mutation pack_skips_compression
+1 canary_shard_pack_pack_corrupts_gate canary:8 --scenario shard_pack --mutation pack_corrupts_gate
+1 canary_shard_pack_live_after_ignores_floor canary:8 --scenario shard_pack --mutation live_after_ignores_floor
+1 canary_shard_pack_snapshot_write_dropped canary:8 --scenario shard_pack --mutation snapshot_write_dropped
 4 board_shards pass --scenario board_shards
 2 board_shards_twice pass --scenario board_shards --twice
 1 canary_board_shards_group_skips_seq canary:40 --scenario board_shards --mutation group_skips_seq
