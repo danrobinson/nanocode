@@ -170,16 +170,34 @@ impl HomeHost {
     fn home() -> Result<Arc<Self>, ClaudeSubscriptionError> {
         let home =
             nanocode_home::AgentHome::from_env().map_err(|_| ClaudeSubscriptionError::Host)?;
-        nanocode_tls::install_default_rustls_crypto_provider();
-        Ok(Arc::new(Self {
-            path: home.nanocode_home().join(FILE),
-            http: nanocode_http::client(),
-        }))
+        Ok(Self::in_directory(home.nanocode_home()))
     }
 
-    fn signed_in_keys(path: &Path, known: Option<u64>) -> io::Result<Option<(u64, Vec<String>)>> {
+    fn in_directory(directory: &Path) -> Arc<Self> {
+        nanocode_tls::install_default_rustls_crypto_provider();
+        Arc::new(Self {
+            path: directory.join(FILE),
+            http: nanocode_http::client(),
+        })
+    }
+
+    fn signed_in_keys(
+        path: &Path,
+        known: Option<u64>,
+        explicit: bool,
+    ) -> io::Result<Option<(u64, Vec<String>)>> {
         let revisioned = Revisioned::new(path);
-        if known == Some(revisioned.current()?) {
+        let current = revisioned.current()?;
+        if explicit
+            && !crate::sim::mutated(crate::sim::Mutation::ExplicitLoginSymlinkFollowed)
+            && (path.is_symlink()
+                || (current != 0 && path.with_added_extension(current.to_string()).is_symlink()))
+        {
+            return Err(io::Error::other(
+                "use the directory containing the original Claude login files",
+            ));
+        }
+        if known == Some(current) {
             return Ok(None);
         }
         let revision = revisioned.read()?;
@@ -383,14 +401,19 @@ pub(crate) struct HomeFirst {
     home: Option<Arc<HomeHost>>,
     accounts: Atom<HomeAccounts>,
     fallback: Arc<dyn ClaudeAuthProvider>,
+    explicit: bool,
 }
 
 impl HomeFirst {
-    pub(crate) fn new(fallback: Arc<dyn ClaudeAuthProvider>) -> Self {
+    pub(crate) fn new(directory: Option<&Path>, fallback: Arc<dyn ClaudeAuthProvider>) -> Self {
         Self {
-            home: HomeHost::home().ok(),
+            home: match directory {
+                Some(directory) => Some(HomeHost::in_directory(directory)),
+                None => HomeHost::home().ok(),
+            },
             accounts: Atom::default(),
             fallback,
+            explicit: directory.is_some(),
         }
     }
 
@@ -399,17 +422,15 @@ impl HomeFirst {
         let Some(host) = &self.home else {
             return Ok(None);
         };
-        let (path, known) = (host.path.clone(), current.revision);
-        let scanned =
-            nanocode_platform::spawn_blocking(move || HomeHost::signed_in_keys(&path, known))
-                .await
-                .map_err(|error| ClaudeAuthUnavailable::new(error.to_string()))?
-                .map_err(|error| {
-                    ClaudeAuthUnavailable::new(format!(
-                        "{} is unreadable: {error}",
-                        host.path.display()
-                    ))
-                })?;
+        let (path, known, explicit) = (host.path.clone(), current.revision, self.explicit);
+        let scanned = nanocode_platform::spawn_blocking(move || {
+            HomeHost::signed_in_keys(&path, known, explicit)
+        })
+        .await
+        .map_err(|error| ClaudeAuthUnavailable::new(error.to_string()))?
+        .map_err(|error| {
+            ClaudeAuthUnavailable::new(format!("{} is unreadable: {error}", host.path.display()))
+        })?;
         let Some((revision, keys)) = scanned else {
             return Ok(current.members.clone());
         };
@@ -440,7 +461,11 @@ impl ClaudeAuthProvider for HomeFirst {
                     Err(_) => {}
                 }
             }
-            self.fallback.headers().await.map_err(|error| {
+            let result = self.fallback.headers().await;
+            if self.explicit {
+                return result;
+            }
+            result.map_err(|error| {
                 ClaudeAuthUnavailable::new(format!(
                     "{}; sign in with /login claude or set ANTHROPIC_API_KEY",
                     error.reason()
