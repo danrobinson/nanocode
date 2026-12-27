@@ -1369,13 +1369,7 @@ impl State {
                 return Ok(cursor);
             }
         }
-        let pinned = self
-            .facts()
-            .zip(operation)
-            .is_some_and(|(facts, turn)| facts.pins_model_request(turn));
-        if !pinned || crate::sim::mutated(crate::sim::Mutation::ResumedCacheTtlUpgraded) {
-            self.outlived_cache();
-        }
+        self.outlived_cache(operation);
         let mut template = self.request_template(speed, conversation.effort_pin);
         if self.lineage.depth > 0 {
             conversation.fallback_latch = FallbackLatch::Main;
