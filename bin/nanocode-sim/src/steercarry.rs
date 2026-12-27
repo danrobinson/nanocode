@@ -127,12 +127,13 @@ pub enum CarryMutation {
     GatesHistoryPendingSteersShown,
     GatesTurnOutputSkipped,
     GatesCancelLeavesExecuting,
+    GatesRenderedLeavesExecuting,
     ClaudeCancelLeavesToolUnsettled,
     CodexCancelLeavesToolUnsettled,
 }
 
 impl CarryMutation {
-    const ALL: [Self; 64] = [
+    const ALL: [Self; 65] = [
         Self::None,
         Self::CarryAsText,
         Self::IgnoresEarlierRead,
@@ -195,6 +196,7 @@ impl CarryMutation {
         Self::GatesHistoryPendingSteersShown,
         Self::GatesTurnOutputSkipped,
         Self::GatesCancelLeavesExecuting,
+        Self::GatesRenderedLeavesExecuting,
         Self::ClaudeCancelLeavesToolUnsettled,
         Self::CodexCancelLeavesToolUnsettled,
     ];
@@ -269,6 +271,7 @@ impl CarryMutation {
             Self::GatesHistoryPendingSteersShown => "gates_history_pending_steers_shown",
             Self::GatesTurnOutputSkipped => "gates_turn_output_skipped",
             Self::GatesCancelLeavesExecuting => "gates_cancel_leaves_executing",
+            Self::GatesRenderedLeavesExecuting => "gates_rendered_leaves_executing",
             Self::ClaudeCancelLeavesToolUnsettled => "claude_cancel_leaves_tool_unsettled",
             Self::CodexCancelLeavesToolUnsettled => "codex_cancel_leaves_tool_unsettled",
         }
@@ -353,6 +356,7 @@ impl CarryMutation {
             | Self::GatesHistoryPendingSteersShown
             | Self::GatesTurnOutputSkipped
             | Self::GatesCancelLeavesExecuting
+            | Self::GatesRenderedLeavesExecuting
             | Self::ClaudeCancelLeavesToolUnsettled
             | Self::CodexCancelLeavesToolUnsettled
             | Self::ClaudeMaxTokensKeepsThinking
@@ -382,6 +386,9 @@ impl CarryMutation {
             }
             Self::GatesCancelLeavesExecuting => {
                 nanocode_gates::sim::Mutation::CancelLeavesExecuting
+            }
+            Self::GatesRenderedLeavesExecuting => {
+                nanocode_gates::sim::Mutation::RenderedLeavesExecuting
             }
             _ => nanocode_gates::sim::Mutation::None,
         }
@@ -1312,6 +1319,7 @@ async fn carry_turn(
         | CarryMutation::GatesHistoryPendingSteersShown
         | CarryMutation::GatesTurnOutputSkipped
         | CarryMutation::GatesCancelLeavesExecuting
+        | CarryMutation::GatesRenderedLeavesExecuting
         | CarryMutation::ClaudeCancelLeavesToolUnsettled
         | CarryMutation::CodexCancelLeavesToolUnsettled
         | CarryMutation::ClaudeMaxTokensKeepsThinking
