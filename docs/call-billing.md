@@ -35,6 +35,10 @@ precedence over the estimate. A recovered response can lack the original hedge o
 Calls with `timing.replayed` set to `true` omit `billing`. Skip those calls. Older producers
 can also omit the field.
 
+Claude can mix provider charges and estimates in one turn. If one call lacks a provider
+charge, Claude estimates the whole turn when rates exist. The final amount can differ from
+the sum of the call prices.
+
 Count each call once. Scope `call_index` to the agent and turn. Keep calls marked
 `outside_turn_usage` separate. Use a stable caller scope when the event lacks a turn ID.
 

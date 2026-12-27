@@ -34,7 +34,11 @@ fn emit_model_call_completed(
             dispatch_ns: dispatch,
         },
     );
-    let cost = match (response.usage.cost, &response.usage.estimated_cost) {
+    let reported = response
+        .usage
+        .cost
+        .filter(|_| !crate::sim::mutated(crate::sim::Mutation::ReportedCallPriceIgnored));
+    let cost = match (reported, &response.usage.estimated_cost) {
         (Some(amount), _) => ModelCallCost::ReportedByProvider(amount.nano_usd()),
         (None, Some(estimate)) => ModelCallCost::EstimatedFromUsage(estimate.amount().nano_usd()),
         (None, None) => ModelCallCost::Unpriced,
