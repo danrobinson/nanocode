@@ -1,3 +1,5 @@
+mod host_tokens;
+
 use std::{
     collections::VecDeque, ops::Range, path::Path, process::ExitCode, sync::Arc, time::Duration,
 };
@@ -94,6 +96,9 @@ pub enum AuditParityMutation {
     AssistantTextIgnoresRunStart,
     ReportedUsdRejectsEmptyObject,
     InvalidPayloadEchoesRawEvent,
+    HostTokensEmptyRefreshRejected,
+    MissingRefreshSelectsHostTokens,
+    HostTokenReloadUnchecked,
 }
 
 impl AuditParityMutation {
@@ -121,6 +126,9 @@ impl AuditParityMutation {
         Self::AssistantTextIgnoresRunStart,
         Self::ReportedUsdRejectsEmptyObject,
         Self::InvalidPayloadEchoesRawEvent,
+        Self::HostTokensEmptyRefreshRejected,
+        Self::MissingRefreshSelectsHostTokens,
+        Self::HostTokenReloadUnchecked,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -151,6 +159,9 @@ impl AuditParityMutation {
             "assistant_text_ignores_run_start" => Some(Self::AssistantTextIgnoresRunStart),
             "reported_usd_rejects_empty_object" => Some(Self::ReportedUsdRejectsEmptyObject),
             "invalid_payload_echoes_raw_event" => Some(Self::InvalidPayloadEchoesRawEvent),
+            "host_tokens_empty_refresh_rejected" => Some(Self::HostTokensEmptyRefreshRejected),
+            "missing_refresh_selects_host_tokens" => Some(Self::MissingRefreshSelectsHostTokens),
+            "host_token_reload_unchecked" => Some(Self::HostTokenReloadUnchecked),
             _ => None,
         }
     }
@@ -181,6 +192,9 @@ impl AuditParityMutation {
             Self::AssistantTextIgnoresRunStart => "assistant_text_ignores_run_start",
             Self::ReportedUsdRejectsEmptyObject => "reported_usd_rejects_empty_object",
             Self::InvalidPayloadEchoesRawEvent => "invalid_payload_echoes_raw_event",
+            Self::HostTokensEmptyRefreshRejected => "host_tokens_empty_refresh_rejected",
+            Self::MissingRefreshSelectsHostTokens => "missing_refresh_selects_host_tokens",
+            Self::HostTokenReloadUnchecked => "host_token_reload_unchecked",
         }
     }
 
@@ -1118,6 +1132,15 @@ fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditPar
         _ => nanocode_types_core::sim::Mutation::None,
     };
     let codex_mutation = match mutation {
+        AuditParityMutation::HostTokensEmptyRefreshRejected => {
+            codex_client_sim::Mutation::HostTokensEmptyRefreshRejected
+        }
+        AuditParityMutation::MissingRefreshSelectsHostTokens => {
+            codex_client_sim::Mutation::MissingRefreshSelectsHostTokens
+        }
+        AuditParityMutation::HostTokenReloadUnchecked => {
+            codex_client_sim::Mutation::HostTokenReloadUnchecked
+        }
         AuditParityMutation::InvalidPayloadEchoesRawEvent => {
             codex_client_sim::Mutation::InvalidPayloadEchoesRawEvent
         }
@@ -1130,6 +1153,9 @@ fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditPar
         check_responses_usage_cost_and_invalid_payload(seed, &clock, &mut stats, &mut digest)?;
         check_run_event_decoding(&mut stats, &mut digest)?;
         check_assistant_text_reset(&mut stats, &mut digest)?;
+        host_tokens::check(seed, &clock)?;
+        stats.wire_checks += 1;
+        digest = fnv(digest, b"host_tokens");
         Ok((digest, stats))
     });
     nanocode_types_core::sim::mutate(nanocode_types_core::sim::Mutation::None);
