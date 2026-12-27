@@ -1522,6 +1522,12 @@ pub fn simulate(seed: u64, options: WholeOptions) -> WholeOutcome {
         Some(outcome) => outcome.map(drop),
         None => Err("the run never ended".to_owned()),
     };
+    let verdict = verdict.and_then(|()| {
+        if shape.store == StoreKind::Sql {
+            dropped::check_lost_reply(seed, &clock)?;
+        }
+        Ok(())
+    });
     stats.world = world.counts();
     stats.failed_turns = u64::try_from(client.failed.borrow().len()).expect("a count fits in u64");
     stats.turns = shape.roots * shape.turns;
