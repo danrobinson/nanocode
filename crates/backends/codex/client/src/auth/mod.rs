@@ -431,7 +431,7 @@ fn load_chatgpt_home(home: Option<std::path::PathBuf>) -> Result<OpenAiAuth, Ope
             &"use original ChatGPT account files instead of symbolic links",
         ));
     }
-    let default = load_chatgpt_auth(&path);
+    let default = chatgpt::load_file(path.clone(), explicit);
     if accounts.is_empty() {
         return default.map_err(|error| {
             OpenAiAuthError::LoginRequired(Arc::from(format!("{error}; {hint}")))
@@ -446,7 +446,7 @@ fn load_chatgpt_home(home: Option<std::path::PathBuf>) -> Result<OpenAiAuth, Ope
         Err(_) => {}
     }
     for (name, path) in accounts {
-        match load_chatgpt_auth(path) {
+        match chatgpt::load_file(path, explicit) {
             Ok(auth) => members.push(auth),
             Err(error) => {
                 nanocode_trace::warn!(target: "nanocode_codex", account = %name, error = %error, "skipping a ChatGPT account login");

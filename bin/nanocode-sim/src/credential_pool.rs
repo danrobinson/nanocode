@@ -58,10 +58,12 @@ pub enum CredentialPoolMutation {
     CodexLoginSymlinkFollowed,
     ClaudeLoginSymlinkFollowed,
     ClaudeCodeLoginSymlinkFollowed,
+    CodexReloadSymlinkFollowed,
+    ClaudeReloadSymlinkFollowed,
 }
 
 impl CredentialPoolMutation {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::None,
         Self::CoolKeepsActive,
         Self::CoolingFirst,
@@ -71,6 +73,8 @@ impl CredentialPoolMutation {
         Self::CodexLoginSymlinkFollowed,
         Self::ClaudeLoginSymlinkFollowed,
         Self::ClaudeCodeLoginSymlinkFollowed,
+        Self::CodexReloadSymlinkFollowed,
+        Self::ClaudeReloadSymlinkFollowed,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -90,6 +94,8 @@ impl CredentialPoolMutation {
             Self::CodexLoginSymlinkFollowed => "codex_login_symlink_followed",
             Self::ClaudeLoginSymlinkFollowed => "claude_login_symlink_followed",
             Self::ClaudeCodeLoginSymlinkFollowed => "claude_code_login_symlink_followed",
+            Self::CodexReloadSymlinkFollowed => "codex_reload_symlink_followed",
+            Self::ClaudeReloadSymlinkFollowed => "claude_reload_symlink_followed",
         }
     }
 
@@ -116,6 +122,7 @@ impl CredentialPoolMutation {
             Self::RetriesThrottled => ClientRule::RetriesThrottled,
             Self::ClaudeLoginSymlinkFollowed => ClientRule::ExplicitLoginSymlinkFollowed,
             Self::ClaudeCodeLoginSymlinkFollowed => ClientRule::ClaudeCodeLoginSymlinkFollowed,
+            Self::ClaudeReloadSymlinkFollowed => ClientRule::LoginReloadSymlinkFollowed,
             _ => ClientRule::None,
         }
     }
@@ -894,6 +901,9 @@ fn run_seed(seed: u64, mutation: CredentialPoolMutation) -> Outcome {
     codex_sim::mutate(match mutation {
         CredentialPoolMutation::CodexLoginSymlinkFollowed => {
             codex_sim::Mutation::ExplicitLoginSymlinkFollowed
+        }
+        CredentialPoolMutation::CodexReloadSymlinkFollowed => {
+            codex_sim::Mutation::LoginReloadSymlinkFollowed
         }
         _ => codex_sim::Mutation::None,
     });
