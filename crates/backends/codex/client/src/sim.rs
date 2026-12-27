@@ -27,6 +27,8 @@ pub enum Mutation {
     HostTokensEmptyRefreshRejected,
     MissingRefreshSelectsHostTokens,
     HostTokenReloadUnchecked,
+    ExpiredHostTokenSelected,
+    HostTokenAccountIgnored,
     InvalidPayloadEchoesRawEvent,
     ReasoningSummaryDropped,
     ReasoningSummaryPartIdDropped,

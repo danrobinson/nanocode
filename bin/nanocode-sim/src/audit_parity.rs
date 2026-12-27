@@ -104,6 +104,8 @@ pub enum AuditParityMutation {
     HostTokensEmptyRefreshRejected,
     MissingRefreshSelectsHostTokens,
     HostTokenReloadUnchecked,
+    ExpiredHostTokenSelected,
+    HostTokenAccountIgnored,
 }
 
 impl AuditParityMutation {
@@ -138,6 +140,8 @@ impl AuditParityMutation {
         Self::HostTokensEmptyRefreshRejected,
         Self::MissingRefreshSelectsHostTokens,
         Self::HostTokenReloadUnchecked,
+        Self::ExpiredHostTokenSelected,
+        Self::HostTokenAccountIgnored,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -175,6 +179,8 @@ impl AuditParityMutation {
             "host_tokens_empty_refresh_rejected" => Some(Self::HostTokensEmptyRefreshRejected),
             "missing_refresh_selects_host_tokens" => Some(Self::MissingRefreshSelectsHostTokens),
             "host_token_reload_unchecked" => Some(Self::HostTokenReloadUnchecked),
+            "expired_host_token_selected" => Some(Self::ExpiredHostTokenSelected),
+            "host_token_account_ignored" => Some(Self::HostTokenAccountIgnored),
             _ => None,
         }
     }
@@ -212,6 +218,8 @@ impl AuditParityMutation {
             Self::HostTokensEmptyRefreshRejected => "host_tokens_empty_refresh_rejected",
             Self::MissingRefreshSelectsHostTokens => "missing_refresh_selects_host_tokens",
             Self::HostTokenReloadUnchecked => "host_token_reload_unchecked",
+            Self::ExpiredHostTokenSelected => "expired_host_token_selected",
+            Self::HostTokenAccountIgnored => "host_token_account_ignored",
         }
     }
 
@@ -1381,6 +1389,12 @@ fn run_checks(seed: u64, mutation: AuditParityMutation) -> Result<(u64, AuditPar
         }
         AuditParityMutation::HostTokenReloadUnchecked => {
             codex_client_sim::Mutation::HostTokenReloadUnchecked
+        }
+        AuditParityMutation::ExpiredHostTokenSelected => {
+            codex_client_sim::Mutation::ExpiredHostTokenSelected
+        }
+        AuditParityMutation::HostTokenAccountIgnored => {
+            codex_client_sim::Mutation::HostTokenAccountIgnored
         }
         AuditParityMutation::InvalidPayloadEchoesRawEvent => {
             codex_client_sim::Mutation::InvalidPayloadEchoesRawEvent

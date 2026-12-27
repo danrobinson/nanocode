@@ -1,13 +1,14 @@
 # Host-managed ChatGPT tokens
 
 A host that owns OAuth refresh can publish a read-only snapshot in an isolated
-Nanocode home. The file follows subscription routing precedence. Keep API-key
-workloads in a separate home.
+Nanocode home. A valid snapshot takes subscription priority. An expired snapshot
+leaves the configured API key or custom endpoint in effect at startup.
 
 The host sets `auth_mode` to `chatgptAuthTokens` in `auth.json` and supplies
 `tokens.id_token`, `tokens.access_token` and `tokens.account_id`. The host
 omits `tokens.refresh_token` or sets it to the empty string. Nanocode rejects
-a nonempty refresh token in this mode.
+a nonempty refresh token in this mode. If the ID token supplies an account ID,
+it must match the selected account.
 
 The host renews the access token and atomically replaces the file. On expiry or
 a 401, Nanocode rereads the same file. A replacement must carry a different

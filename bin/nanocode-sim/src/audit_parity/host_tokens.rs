@@ -1,6 +1,7 @@
 use std::{fs, os::unix::fs::DirBuilderExt as _, path::Path, sync::Arc};
 
 use nanocode_backend_codex::client::auth::load_chatgpt_auth;
+use nanocode_sys::base64::URL_SAFE_NO_PAD;
 use serde_json::json;
 
 use crate::{
@@ -28,6 +29,15 @@ pub(super) fn check(seed: u64, clock: &Arc<Clock>) -> Result<(), String> {
             "host-managed token checks did not finish: {ended:?}"
         )),
     }
+}
+
+fn publish_mismatch(path: &Path) -> Result<(), String> {
+    let claims = json!({"https://api.openai.com/auth":{"chatgpt_account_id":"other"}});
+    let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+    let mismatch = json!({"auth_mode":"chatgptAuthTokens","tokens":{
+        "access_token":"different","account_id":"account","id_token":format!("sim.{payload}.sim")
+    }});
+    fs::write(path, mismatch.to_string()).map_err(|error| error.to_string())
 }
 
 async fn check_login(path: &Path) -> Result<(), String> {
@@ -63,7 +73,12 @@ async fn check_login(path: &Path) -> Result<(), String> {
         }
     }
     let load = || load_chatgpt_auth(path).map_err(|error| error.to_string());
+    let expired = "sim.eyJleHAiOjF9.sim";
+    publish(Some("chatgpt"), expired, Some("refresh"))?;
+    load()?.validate().map_err(|error| error.to_string())?;
+    publish(host, "first", Some(""))?;
     let auth = load()?;
+    auth.validate().map_err(|error| error.to_string())?;
     let first = auth.snapshot().await.map_err(|error| error.to_string())?;
     publish(host, "first", None)?;
     if first.bearer() != "first"
@@ -72,18 +87,21 @@ async fn check_login(path: &Path) -> Result<(), String> {
     {
         return Err("a metadata change revived a rejected host token".to_owned());
     }
-    publish(host, "sim.eyJleHAiOjF9.sim", None)?;
-    if load()?.snapshot().await.is_ok() || auth.snapshot().await.is_ok() {
+    publish(host, expired, None)?;
+    let stale = load()?;
+    if stale.validate().is_ok() {
+        return Err("an expired host token passed the subscription check".to_owned());
+    }
+    if stale.snapshot().await.is_ok() || auth.snapshot().await.is_ok() {
         return Err("an expired host token was served".to_owned());
     }
+    publish_mismatch(path)?;
+    if load().is_ok() || auth.snapshot().await.is_ok() {
+        return Err("accepted contradictory host account IDs".to_owned());
+    }
     publish(host, "second", None)?;
-    if auth
-        .snapshot()
-        .await
-        .map_err(|error| error.to_string())?
-        .bearer()
-        != "second"
-    {
+    let renewed = auth.snapshot().await.map_err(|error| error.to_string())?;
+    if renewed.bearer() != "second" {
         return Err("a renewed host token was ignored".to_owned());
     }
     Ok(())
