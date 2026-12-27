@@ -386,6 +386,7 @@ default_table='
 # handoff_flush_skipped: turnlog::thread_scope_sim removed; no gatelog equivalent exists.
 # session_reads_last_section: turnlog-only fold logic; gatelog does not use turnlog.
 1 canary_host_interrupt_pending_wire_drops canary:8 --scenario host_interrupt --mutation pending_wire_drops
+1 canary_host_interrupt_resumed_cache_ttl_upgraded canary:8 --scenario host_interrupt --mutation resumed_cache_ttl_upgraded
 1 canary_host_interrupt_boundary_unpinned canary:8 --scenario host_interrupt --mutation boundary_unpinned
 1 canary_host_interrupt_resumable_reread canary:8 --scenario host_interrupt --mutation resumable_reread
 1 canary_host_interrupt_recovered_turns_dropped canary:8 --scenario host_interrupt --mutation recovered_turns_dropped
