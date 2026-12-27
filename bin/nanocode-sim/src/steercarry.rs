@@ -84,6 +84,7 @@ pub enum CarryMutation {
     CodexResultUntruncated,
     CodexFactsRedispatches,
     CodexFactsRoundUnreplayed,
+    CallBillingReplayed,
     CodexFoldedSettingsOverride,
     CodexFactsSteerReceiptsUnsupported,
     CodexFactsSteerUnwritten,
@@ -131,7 +132,7 @@ pub enum CarryMutation {
 }
 
 impl CarryMutation {
-    const ALL: [Self; 64] = [
+    const ALL: [Self; 65] = [
         Self::None,
         Self::CarryAsText,
         Self::IgnoresEarlierRead,
@@ -152,6 +153,7 @@ impl CarryMutation {
         Self::CodexResultUntruncated,
         Self::CodexFactsRedispatches,
         Self::CodexFactsRoundUnreplayed,
+        Self::CallBillingReplayed,
         Self::CodexFoldedSettingsOverride,
         Self::CodexFactsSteerReceiptsUnsupported,
         Self::CodexFactsSteerUnwritten,
@@ -226,6 +228,7 @@ impl CarryMutation {
             Self::CodexResultUntruncated => "codex_result_untruncated",
             Self::CodexFactsRedispatches => "codex_facts_redispatches",
             Self::CodexFactsRoundUnreplayed => "codex_facts_round_unreplayed",
+            Self::CallBillingReplayed => "call_billing_replayed",
             Self::CodexFoldedSettingsOverride => "codex_folded_settings_override",
             Self::CodexFactsSteerReceiptsUnsupported => "codex_facts_steer_receipts_unsupported",
             Self::CodexFactsSteerUnwritten => "codex_facts_steer_unwritten",
@@ -312,6 +315,7 @@ impl CarryMutation {
             | Self::CodexResultUntruncated
             | Self::CodexFactsRedispatches
             | Self::CodexFactsRoundUnreplayed
+            | Self::CallBillingReplayed
             | Self::CodexFoldedSettingsOverride
             | Self::CodexFactsSteerReceiptsUnsupported
             | Self::CodexFactsSteerUnwritten
@@ -478,6 +482,7 @@ impl CarryMutation {
             Self::CodexFactsRoundUnreplayed => {
                 nanocode_backend_codex::sim::Mutation::FactsRoundUnreplayed
             }
+            Self::CallBillingReplayed => nanocode_backend_codex::sim::Mutation::CallBillingReplayed,
             Self::CodexFoldedSettingsOverride => {
                 nanocode_backend_codex::sim::Mutation::FoldedSettingsOverride
             }
@@ -1284,6 +1289,7 @@ async fn carry_turn(
         | CarryMutation::CodexResultUntruncated
         | CarryMutation::CodexFactsRedispatches
         | CarryMutation::CodexFactsRoundUnreplayed
+        | CarryMutation::CallBillingReplayed
         | CarryMutation::CodexFoldedSettingsOverride
         | CarryMutation::CodexFactsSteerReceiptsUnsupported
         | CarryMutation::CodexFactsSteerUnwritten
@@ -2462,7 +2468,11 @@ fn simulate(seed: u64, mutation: CarryMutation, gatelog: bool) -> Outcome {
     ) {
         nanocode::claude::sim::mutate(mutation.claude());
     }
+    if mutation == CarryMutation::CallBillingReplayed {
+        nanocode_backend_codex::sim::mutate(mutation.codex());
+    }
     let gatetools = crate::gatetools::check(seed);
+    nanocode_backend_codex::sim::mutate(nanocode_backend_codex::sim::Mutation::None);
     nanocode::claude::sim::mutate(nanocode::claude::sim::Mutation::None);
     match gatetools {
         Ok(calls) => {
